@@ -1,0 +1,5 @@
+node_modules/
+dist/
+target/
+src/wasm/pkg/
+.DS_Store

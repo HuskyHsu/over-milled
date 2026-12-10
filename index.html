@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Over-Milled! 揉過頭啦！</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="mill-canvas"></canvas>
+
+      <!-- Minimal HUD -->
+      <header class="hud-top">
+        <div class="hud-left">
+          <div class="brand-badge">
+            <span class="brand-title">OVER-MILLED!</span>
+            <span class="brand-sub" id="preset-name">Mango Sunrise</span>
+          </div>
+          <div id="pigment-log" class="pigment-log"></div>
+        </div>
+
+        <div class="target-card">
+          <div class="swatches-pair">
+            <div class="swatch-box">
+              <div class="swatch-color" id="target-swatch"></div>
+              <span class="swatch-label">TARGET</span>
+            </div>
+          </div>
+          <div class="metrics-col">
+            <div class="metric-row"><span>MIX</span><strong id="metric-homog">--%</strong></div>
+            <div class="metric-row"><span>TIME</span><strong id="metric-time">0s</strong></div>
+          </div>
+          <button id="btn-next-target" class="icon-pill" title="New Random Target">↻</button>
+        </div>
+      </header>
+
+      <!-- Auto-finish / status toast -->
+      <div id="status-toast" class="status-toast hidden"></div>
+
+      <!-- Bottom Thumb-Friendly Toolbar -->
+      <footer class="hud-bottom">
+        <div class="weight-row">
+          <span class="weight-label" id="tool-hint">🎨 選色切下一塊色母投入，或切換刮刀翻折</span>
+          <div class="tool-actions">
+            <button id="btn-roll" class="tool-btn">
+              <span class="tool-icon">🌀</span>
+              <span>捲起立放</span>
+            </button>
+            <button id="btn-scraper" class="tool-btn" aria-pressed="false">
+              <span class="tool-icon">🔪</span>
+              <span>刮刀翻折</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="pigment-row">
+          <button class="pigment-btn active" data-pid="0" style="--pig: #00a8e8"><span>C</span></button>
+          <button class="pigment-btn" data-pid="1" style="--pig: #e6007e"><span>M</span></button>
+          <button class="pigment-btn" data-pid="2" style="--pig: #ffd400; color: #222"><span>Y</span></button>
+          <button class="pigment-btn" data-pid="3" style="--pig: #222226"><span>K</span></button>
+          <button class="pigment-btn" data-pid="4" style="--pig: #f8f9fa; color: #222"><span>W</span></button>
+          <button id="btn-restart" class="action-btn secondary">重來</button>
+          <button id="btn-finish" class="action-btn primary">完成出料</button>
+        </div>
+      </footer>
+
+      <!-- Pantone Evaluation Modal -->
+      <div id="finish-modal" class="modal-backdrop hidden">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span class="grade-badge" id="result-grade">S+</span>
+            <div>
+              <h2 id="result-title">出料完成！</h2>
+              <p id="result-sub">總分 95 / 100</p>
+            </div>
+          </div>
+          <canvas id="pantone-canvas" width="600" height="780"></canvas>
+          <div class="modal-actions">
+            <button id="btn-download-card" class="action-btn primary">下載 Pantone 成果卡</button>
+            <button id="btn-play-again" class="action-btn secondary">再揉一鍋</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
