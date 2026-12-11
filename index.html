@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-Hant">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>Over-Milled! 揉過頭啦！</title>
+    <title>Over-Milled!</title>
   </head>
   <body>
     <div id="app">
@@ -27,6 +27,7 @@
             </div>
           </div>
           <div class="metrics-col">
+            <div class="metric-row"><span>ΔE</span><strong id="metric-de">--</strong></div>
             <div class="metric-row"><span>MIX</span><strong id="metric-homog">--%</strong></div>
             <div class="metric-row"><span>TIME</span><strong id="metric-time">0s</strong></div>
           </div>
@@ -37,31 +38,28 @@
       <!-- Auto-finish / status toast -->
       <div id="status-toast" class="status-toast hidden"></div>
 
-      <!-- Bottom Thumb-Friendly Toolbar -->
-      <footer class="hud-bottom">
-        <div class="weight-row">
-          <span class="weight-label" id="tool-hint">🎨 選色切下一塊色母投入，或切換刮刀翻折</span>
-          <div class="tool-actions">
-            <button id="btn-roll" class="tool-btn">
-              <span class="tool-icon">🌀</span>
-              <span>捲起立放</span>
-            </button>
-            <button id="btn-scraper" class="tool-btn" aria-pressed="false">
-              <span class="tool-icon">🔪</span>
-              <span>刮刀翻折</span>
-            </button>
-          </div>
+      <!-- Independent Tactile Game Controls -->
+      <footer class="hud-bottom-dock">
+        <button id="btn-restart" class="game-btn secondary">
+          <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+          <span>RESET</span>
+        </button>
+
+        <div class="tool-actions">
+          <button id="btn-roll" class="game-btn tool">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12c0-1.1.9-2 2-2s2 .9 2 2-.9 2-2 2a4 4 0 0 1-4-4c0-2.2 1.8-4 4-4s4 1.8 4 4a6 6 0 0 1-6 6c-3.3 0-6-2.7-6-6 0-4.4 3.6-8 8-8"/></svg>
+            <span>ROLL &amp; FEED</span>
+          </button>
+          <button id="btn-scraper" class="game-btn tool" aria-pressed="false">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4l6 6-4 4-6-6z"/><path d="M10 8l-6 6v4h4l6-6"/></svg>
+            <span>SCRAPER FOLD</span>
+          </button>
         </div>
 
-        <div class="pigment-row">
-          <button class="pigment-btn active" data-pid="0" style="--pig: #00a8e8"><span>C</span></button>
-          <button class="pigment-btn" data-pid="1" style="--pig: #e6007e"><span>M</span></button>
-          <button class="pigment-btn" data-pid="2" style="--pig: #ffd400; color: #222"><span>Y</span></button>
-          <button class="pigment-btn" data-pid="3" style="--pig: #222226"><span>K</span></button>
-          <button class="pigment-btn" data-pid="4" style="--pig: #f8f9fa; color: #222"><span>W</span></button>
-          <button id="btn-restart" class="action-btn secondary">重來</button>
-          <button id="btn-finish" class="action-btn primary">完成出料</button>
-        </div>
+        <button id="btn-finish" class="game-btn primary">
+          <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+          <span>FINISH</span>
+        </button>
       </footer>
 
       <!-- Pantone Evaluation Modal -->
@@ -70,14 +68,14 @@
           <div class="modal-header">
             <span class="grade-badge" id="result-grade">S+</span>
             <div>
-              <h2 id="result-title">出料完成！</h2>
-              <p id="result-sub">總分 95 / 100</p>
+              <h2 id="result-title">BATCH COMPLETE</h2>
+              <p id="result-sub">SCORE 95 / 100</p>
             </div>
           </div>
           <canvas id="pantone-canvas" width="600" height="780"></canvas>
           <div class="modal-actions">
-            <button id="btn-download-card" class="action-btn primary">下載 Pantone 成果卡</button>
-            <button id="btn-play-again" class="action-btn secondary">再揉一鍋</button>
+            <button id="btn-download-card" class="action-btn primary">DOWNLOAD CARD</button>
+            <button id="btn-play-again" class="action-btn secondary">NEXT BATCH</button>
           </div>
         </div>
       </div>

@@ -63,6 +63,15 @@ body,
   max-height: 44vh;
   overflow-y: auto;
   pointer-events: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding-bottom: 14px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
+}
+
+.pigment-log::-webkit-scrollbar {
+  display: none;
 }
 
 .log-chip {
@@ -84,6 +93,39 @@ body,
   height: 9px;
   border-radius: 50%;
   border: 1px solid rgba(0, 0, 0, 0.2);
+}
+
+.log-summary {
+  background: var(--panel);
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  padding: 5px 8px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 2px;
+}
+
+.log-sum-title {
+  font-size: 10px;
+  font-weight: 800;
+  color: #6b7280;
+}
+
+.log-sum-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.log-sum-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--ink);
 }
 
 .brand-badge {
@@ -199,92 +241,99 @@ body,
   display: none !important;
 }
 
-/* Bottom Toolbar */
-.hud-bottom {
+/* Independent Tactile 3D Game Controls */
+.hud-bottom-dock {
   position: fixed;
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: max(16px, env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
-  width: min(96vw, 560px);
-  background: var(--panel);
-  border: 2px solid var(--border);
-  border-radius: 20px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  box-shadow: 0 10px 26px rgba(30, 36, 43, 0.16);
-  backdrop-filter: blur(8px);
-  z-index: 10;
-}
-
-.weight-row {
+  width: min(94vw, 760px);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+  pointer-events: none;
+  z-index: 10;
 }
 
-.weight-label {
-  font-size: 12px;
-  font-weight: 800;
-  color: #52525b;
+.hud-bottom-dock button {
+  pointer-events: auto;
 }
 
 .tool-actions {
   display: flex;
-  gap: 6px;
+  gap: 10px;
 }
 
-.pigment-btn.active {
-  outline: 3px solid var(--orange);
-  outline-offset: 2px;
-  transform: translateY(-2px);
-}
-
-.segmented-pill {
-  display: flex;
-  background: #e7dfd1;
-  border-radius: 10px;
-  padding: 3px;
-  gap: 2px;
-}
-
-.segmented-pill button {
-  border: none;
-  background: transparent;
-  padding: 5px 11px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 800;
-  color: #52525b;
-  cursor: pointer;
-}
-
-.segmented-pill button.active {
-  background: #fff;
-  color: var(--ink);
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-}
-
-.tool-btn {
-  border: 2px solid #d4cab9;
-  background: #fff;
-  color: var(--ink);
-  padding: 6px 12px;
-  border-radius: 12px;
-  font-size: 12px;
-  font-weight: 800;
-  display: flex;
+.game-btn {
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  gap: 7px;
+  height: 46px;
+  padding: 0 18px;
+  border-radius: 14px;
+  border: 2px solid transparent;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
   cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.12s ease;
 }
 
-.tool-btn[aria-pressed='true'] {
+.btn-svg {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+.game-btn.tool {
+  background: #fffcf7;
+  border-color: #264653;
+  color: #1e242b;
+  box-shadow: 0 4px 0 #264653, 0 8px 16px rgba(30, 36, 43, 0.16);
+}
+
+.game-btn.tool:active {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 #264653, 0 3px 8px rgba(30, 36, 43, 0.14);
+}
+
+.game-btn.tool[aria-pressed='true'] {
   background: #ff2a55;
-  border-color: #c9183e;
+  border-color: #9e0b2b;
   color: #fff;
+  box-shadow: 0 4px 0 #9e0b2b, 0 8px 18px rgba(255, 42, 85, 0.35);
+}
+
+.game-btn.tool[aria-pressed='true']:active {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 #9e0b2b;
+}
+
+.game-btn.secondary {
+  background: #ece5d8;
+  border-color: #9d927e;
+  color: #2b3138;
+  box-shadow: 0 4px 0 #9d927e, 0 8px 16px rgba(30, 36, 43, 0.14);
+}
+
+.game-btn.secondary:active {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 #9d927e;
+}
+
+.game-btn.primary {
+  background: var(--orange);
+  border-color: #b84a14;
+  color: #fff;
+  box-shadow: 0 4px 0 #b84a14, 0 8px 18px rgba(244, 124, 60, 0.32);
+}
+
+.game-btn.primary:active {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 #b84a14;
 }
 
 .pigment-row {

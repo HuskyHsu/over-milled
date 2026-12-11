@@ -5,6 +5,7 @@ export interface MillViews {
   heightfield: Float32Array<ArrayBuffer>;
   bankVolume: Float32Array<ArrayBuffer>;
   bankColors: Uint8Array<ArrayBuffer>;
+  rollColThick: Float32Array<ArrayBuffer>;
 }
 
 export class WasmMillBridge {
@@ -44,6 +45,7 @@ export class WasmMillBridge {
       heightfield: new Float32Array(buf, this.engine.height_ptr(), this.engine.height_len()),
       bankVolume: new Float32Array(buf, this.engine.bank_ptr(), this.engine.bank_len()),
       bankColors: new Uint8Array(buf, this.engine.bank_colors_ptr(), this.engine.bank_colors_len()),
+      rollColThick: new Float32Array(buf, this.engine.roll_col_thick_ptr(), this.engine.roll_col_thick_len()),
     };
   }
 }

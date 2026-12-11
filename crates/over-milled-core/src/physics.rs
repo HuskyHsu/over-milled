@@ -60,6 +60,8 @@ pub struct MillCore {
 
     /// Fractional circumferential phase per Z-layer for sub-texel smooth advection.
     layer_phase: [f32; LAYERS],
+    step_parity: usize,
+    pub roll_col_thick: Vec<f32>,
     pub total_v_advected: f32,
     pub roller_angle: f32,
     pub fold_count: u32,
@@ -92,6 +94,8 @@ impl MillCore {
             cut_from_left: true,
             cut_start_v: 0.5,
             layer_phase: [0.0; LAYERS],
+            step_parity: 0,
+            roll_col_thick: vec![0.0; GRID_W],
             total_v_advected: 0.0,
             roller_angle: 0.0,
             fold_count: 0,
@@ -284,6 +288,7 @@ impl MillCore {
     /// Advance the mill simulation by dt seconds (clamped for stability).
     pub fn step(&mut self, dt: f32, slow_factor: f32) {
         let dt = dt.clamp(0.001, 0.05);
+        self.step_parity ^= 1;
         let speed = 88.0 * slow_factor.clamp(0.05, 1.0); // Texels/sec along v (~2.9s/rev)
         self.roller_angle = (self.roller_angle + dt * 2.4 * slow_factor) % std::f32::consts::TAU;
 
@@ -362,8 +367,9 @@ impl MillCore {
                     let mixed = mix_srgb_u8_km(b_px, top_px, 0.52);
                     self.bank_colors[bi..bi + 4].copy_from_slice(&mixed);
                 } else if h < NIP_GAP && self.bank_volume[u] > 0.0005 {
-                    // Rolling Bank meters compound back onto the sheet (gradually consuming the bank)
-                    let target_h = (BASE_THICKNESS + 0.08 * self.bank_volume[u].min(1.0)).min(NIP_GAP);
+                    // Rolling Bank meters compound back onto the sheet (smooth edge taper prevents stepped widening)
+                    let bank_fill = (self.bank_volume[u] / 0.14).clamp(0.0, 1.0);
+                    let target_h = (0.06 + (BASE_THICKNESS - 0.06) * bank_fill + 0.08 * self.bank_volume[u].min(1.0)).min(NIP_GAP);
                     let needed = (target_h - h).max(0.0).min(self.bank_volume[u] * (NIP_WIDTH as f32) * 0.85);
                     if needed > 0.0005 {
                         let fill_ratio = (needed / (h + needed)).clamp(0.20, 0.98);
@@ -417,30 +423,33 @@ impl MillCore {
                     }
                 }
 
-                // Vertical Kubelka-Munk diffusion across adjacent Z-layers inside nip
-                for z in 0..(LAYERS - 1) {
-                    let i0 = idx_voxel(u, v, z);
-                    let i1 = idx_voxel(u, v, z + 1);
-                    let p0 = [
-                        self.color_grid[i0],
-                        self.color_grid[i0 + 1],
-                        self.color_grid[i0 + 2],
-                        self.color_grid[i0 + 3],
-                    ];
-                    let p1 = [
-                        self.color_grid[i1],
-                        self.color_grid[i1 + 1],
-                        self.color_grid[i1 + 2],
-                        self.color_grid[i1 + 3],
-                    ];
-                    let m0 = mix_srgb_u8_km(p0, p1, mix_rate * 0.30);
-                    let m1 = mix_srgb_u8_km(p1, p0, mix_rate * 0.30);
-                    self.color_grid[i0..i0 + 4].copy_from_slice(&m0);
-                    self.color_grid[i1..i1 + 4].copy_from_slice(&m1);
+                // Vertical Kubelka-Munk diffusion across adjacent Z-layers inside nip (checkerboard parity halves KM calls)
+                if (u + v + self.step_parity) % 2 == 0 {
+                    let z_w = (mix_rate * 0.55).min(0.45);
+                    for z in 0..(LAYERS - 1) {
+                        let i0 = idx_voxel(u, v, z);
+                        let i1 = idx_voxel(u, v, z + 1);
+                        let p0 = [
+                            self.color_grid[i0],
+                            self.color_grid[i0 + 1],
+                            self.color_grid[i0 + 2],
+                            self.color_grid[i0 + 3],
+                        ];
+                        let p1 = [
+                            self.color_grid[i1],
+                            self.color_grid[i1 + 1],
+                            self.color_grid[i1 + 2],
+                            self.color_grid[i1 + 3],
+                        ];
+                        let m0 = mix_srgb_u8_km(p0, p1, z_w);
+                        let m1 = mix_srgb_u8_km(p1, p0, z_w);
+                        self.color_grid[i0..i0 + 4].copy_from_slice(&m0);
+                        self.color_grid[i1..i1 + 4].copy_from_slice(&m1);
+                    }
                 }
 
                 // Lateral (axial u) squeeze spreading inside the high-pressure nip
-                if u > 0 && u < GRID_W - 1 && (u + v) % 2 == 0 {
+                if u > 0 && u < GRID_W - 1 && (u + v + self.step_parity) % 2 == 0 {
                     for z in 4..LAYERS {
                         let ic = idx_voxel(u, v, z);
                         let il = idx_voxel(u - 1, v, z);
@@ -1006,16 +1015,16 @@ impl MillCore {
         let chunk = (self.pending_roll_mass * frac_delta).min(remaining);
         self.pending_roll_delivered += chunk;
 
-        let center_start = 50usize;
-        let center_end = 78usize;
+        let center_start = 36usize;
+        let center_end = 92usize;
         let mut weight_sum = 0.0f32;
         for u in center_start..center_end {
-            let dist_center = ((u as f32 - 64.0) / 14.0).abs().clamp(0.0, 1.0);
-            weight_sum += 1.0 - 0.65 * dist_center * dist_center;
+            let dist_center = ((u as f32 - 64.0) / 28.0).abs().clamp(0.0, 1.0);
+            weight_sum += 1.0 - 0.72 * dist_center * dist_center;
         }
         for u in center_start..center_end {
-            let dist_center = ((u as f32 - 64.0) / 14.0).abs().clamp(0.0, 1.0);
-            let w = 1.0 - 0.65 * dist_center * dist_center;
+            let dist_center = ((u as f32 - 64.0) / 28.0).abs().clamp(0.0, 1.0);
+            let w = 1.0 - 0.72 * dist_center * dist_center;
             let col_mass = chunk * (w / weight_sum.max(1e-4));
             self.bank_volume[u] += col_mass / (NIP_WIDTH as f32);
         }
@@ -1028,8 +1037,46 @@ impl MillCore {
         self.feed_roll_increment(1.0);
     }
 
+    /// Strided average of Rolling Bank volume for audio modulation (avoids JS loop).
+    pub fn bank_avg(&self) -> f32 {
+        let mut sum = 0.0f32;
+        for u in (0..GRID_W).step_by(8) {
+            sum += self.bank_volume[u];
+        }
+        sum / ((GRID_W / 8) as f32)
+    }
+
+    /// Compute per-column silicone mass profile in Rust and return (min_u, max_u) active span.
+    pub fn compute_roll_profile(&mut self) -> (usize, usize) {
+        let mut min_u = GRID_W - 1;
+        let mut max_u = 0usize;
+        let sample_count = (GRID_H / 8) as f32;
+        for u in 0..GRID_W {
+            let mut sum = 0.0f32;
+            for v in (0..GRID_H).step_by(8) {
+                sum += self.heightfield[idx_cell(u, v)];
+            }
+            let thick = (sum / sample_count) + self.bank_volume[u] * 0.4;
+            self.roll_col_thick[u] = thick;
+            if thick > 0.18 {
+                if u < min_u {
+                    min_u = u;
+                }
+                if u > max_u {
+                    max_u = u;
+                }
+            }
+        }
+        if max_u <= min_u {
+            (0, GRID_W - 1)
+        } else {
+            (min_u, max_u)
+        }
+    }
+
     /// Strided 6-10 Hz evaluation of average color, ΔE00, 8-layer homogeneity %, and marble contrast.
-    pub fn compute_metrics(&self) -> MetricsSnapshot {
+    /// Returns None if the roller is currently peeled bare (e.g. during roll-up) so metrics hold steady.
+    pub fn compute_metrics(&self) -> Option<MetricsSnapshot> {
         let mut sum_r = 0.0f64;
         let mut sum_g = 0.0f64;
         let mut sum_b = 0.0f64;
@@ -1093,7 +1140,10 @@ impl MillCore {
             }
         }
 
-        let count_f = (count.max(1)) as f64;
+        if count < 8 {
+            return None;
+        }
+        let count_f = count as f64;
         let avg_rgb = [
             (sum_r / count_f).round().clamp(0.0, 255.0) as u8,
             (sum_g / count_f).round().clamp(0.0, 255.0) as u8,
@@ -1109,12 +1159,12 @@ impl MillCore {
         let combined_spread = (z_std as f32) * 0.65 + surf_contrast * 0.85;
         let homogeneity = (100.0 * (1.0 - (combined_spread / 55.0))).clamp(0.0, 100.0);
 
-        MetricsSnapshot {
+        Some(MetricsSnapshot {
             avg_rgb,
             delta_e,
             homogeneity,
             surface_contrast: surf_contrast,
-        }
+        })
     }
 }
 

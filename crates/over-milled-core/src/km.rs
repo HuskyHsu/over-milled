@@ -17,10 +17,10 @@ pub struct KsSpectrum {
 /// 0 = Cyan, 1 = Magenta, 2 = Yellow, 3 = Black (Key), 4 = White (TiO2)
 pub const PIGMENT_COUNT: usize = 5;
 
-/// Translucent milky silicone base (low absorption, moderate scattering).
+/// Translucent silicone base (low scattering so pigments can achieve rich, vivid saturation).
 pub const BASE_SILICONE: KsSpectrum = KsSpectrum {
-    k: [0.015, 0.015, 0.016, 0.018, 0.022, 0.030],
-    s: [0.35, 0.38, 0.42, 0.46, 0.50, 0.54],
+    k: [0.012, 0.012, 0.013, 0.014, 0.016, 0.020],
+    s: [0.12, 0.13, 0.14, 0.15, 0.16, 0.18],
 };
 
 /// CMYKW solid pigment masterbatch spectra.
@@ -151,6 +151,45 @@ pub fn mix_srgb_u8_km(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     let luts = km_luts();
     let inv_t = 1.0 - t;
     let mut out = [0u8; 4];
+
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use core::arch::wasm32::*;
+        let ks_a = f32x4(
+            luts.srgb_to_ks[a[0] as usize],
+            luts.srgb_to_ks[a[1] as usize],
+            luts.srgb_to_ks[a[2] as usize],
+            0.0,
+        );
+        let ks_b = f32x4(
+            luts.srgb_to_ks[b[0] as usize],
+            luts.srgb_to_ks[b[1] as usize],
+            luts.srgb_to_ks[b[2] as usize],
+            0.0,
+        );
+        let ks_m = f32x4_add(
+            f32x4_mul(ks_a, f32x4_splat(inv_t)),
+            f32x4_mul(ks_b, f32x4_splat(t)),
+        );
+        let disc = f32x4_add(
+            f32x4_mul(ks_m, ks_m),
+            f32x4_mul(ks_m, f32x4_splat(2.0)),
+        );
+        let rm = f32x4_sub(f32x4_add(f32x4_splat(1.0), ks_m), f32x4_sqrt(disc));
+        let rm_clamped = f32x4_min(f32x4_max(rm, f32x4_splat(0.0)), f32x4_splat(1.0));
+        let idx_v = i32x4_trunc_sat_f32x4(f32x4_add(
+            f32x4_mul(rm_clamped, f32x4_splat(1024.0)),
+            f32x4_splat(0.5),
+        ));
+        let i0 = (i32x4_extract_lane::<0>(idx_v) as usize).min(1024);
+        let i1 = (i32x4_extract_lane::<1>(idx_v) as usize).min(1024);
+        let i2 = (i32x4_extract_lane::<2>(idx_v) as usize).min(1024);
+        out[0] = luts.linear_to_srgb_u8[i0];
+        out[1] = luts.linear_to_srgb_u8[i1];
+        out[2] = luts.linear_to_srgb_u8[i2];
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     for ch in 0..3 {
         let ks_a = luts.srgb_to_ks[a[ch] as usize];
         let ks_b = luts.srgb_to_ks[b[ch] as usize];
@@ -160,6 +199,7 @@ pub fn mix_srgb_u8_km(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
         let idx = (rm * 1024.0 + 0.5) as usize;
         out[ch] = luts.linear_to_srgb_u8[idx.min(1024)];
     }
+
     // Alpha channel stores pigment opacity/density (0 = pure translucent silicone, 255 = opaque)
     out[3] = ((a[3] as f32) * inv_t + (b[3] as f32) * t)
         .round()
@@ -209,8 +249,8 @@ pub fn target_srgb_for_preset(preset_idx: usize) -> [u8; 3] {
 
 /// Generate a fresh random solvable target color inside the CMYKW gamut using a
 /// two-tier weighted lottery:
-/// - Tier 1 (CMY chromatic pigments, ~85% weight): 1-3 primary colors for vibrant hues.
-/// - Tier 2 (KW black/white modifiers, ~15% weight): sparse, light doses to avoid muddy greys.
+/// - Tier 1 (CMY chromatic pigments, high weight): 1-2 primaries ONLY (never 3, avoiding Morandi grey).
+/// - Tier 2 (KW black/white modifiers, low weight): sparse doses for occasional tints/shades.
 /// Forward-simulated through the exact same 6-band Kubelka-Munk solver.
 pub fn random_solvable_target_srgb(seed: u32) -> [u8; 3] {
     let mut s = seed ^ 0x9E37_79B9;
@@ -226,26 +266,23 @@ pub fn random_solvable_target_srgb(seed: u32) -> [u8; 3] {
 
     let mut conc = [0.0f32; PIGMENT_COUNT];
 
-    // Tier 1: Chromatic CMY lottery (high weight)
+    // Tier 1: Pure 1- or 2-primary chromatic CMY lottery (produces vivid Red, Green, Blue, Orange, etc.)
     let p1 = (next_f() * 3.0) as usize % 3;
     let p2 = (p1 + 1 + ((next_f() * 2.0) as usize % 2)) % 3;
-    conc[p1] = (5.0 + next_f() * 22.0) / 200.0;
-    if next_f() > 0.15 {
-        conc[p2] = (3.0 + next_f() * 18.0) / 200.0;
-    }
-    if next_f() > 0.72 {
-        let p3 = 3 - p1 - p2;
-        conc[p3] = (2.0 + next_f() * 6.0) / 200.0;
+    conc[p1] = (12.0 + next_f() * 36.0) / 85.0;
+    if next_f() > 0.22 {
+        // Asymmetric ratio so we get scarlet, lime, violet, sky, tangerine—not muddy 50/50
+        conc[p2] = (5.0 + next_f() * 28.0) / 85.0;
     }
 
-    // Tier 2: Achromatic KW modifier lottery (low weight: reduced Black/White usage)
+    // Tier 2: Achromatic KW modifier lottery (low weight so vivid colors dominate)
     let kw_roll = next_f();
-    if kw_roll < 0.28 {
-        // Light White tint (28% chance, 3g..12g)
-        conc[4] = (3.0 + next_f() * 9.0) / 200.0;
-    } else if kw_roll < 0.38 {
-        // Subtle Black shade (10% chance, 2g..5g)
-        conc[3] = (2.0 + next_f() * 3.0) / 200.0;
+    if kw_roll < 0.20 {
+        // Light White tint (20% chance)
+        conc[4] = (3.0 + next_f() * 10.0) / 85.0;
+    } else if kw_roll < 0.28 {
+        // Subtle Black shade (8% chance)
+        conc[3] = (1.5 + next_f() * 3.5) / 85.0;
     }
 
     mix_concentrations_to_srgb_u8(&conc, 1.0)

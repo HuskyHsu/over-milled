@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { WasmMillBridge } from '../wasm/bridge';
 import { createSiliconeMaterial } from './siliconeShader';
 
@@ -32,14 +33,22 @@ export class MillScene {
   private backGear!: THREE.Group;
   private scraperBlade!: THREE.Group;
 
-  // 3D Pigment Bar Slicing state (one unified clay loaf + 3D knife cut plane)
-  private barGroup!: THREE.Group;
-  private barLoafMesh!: THREE.Mesh;
+  // 5 Angled Sliding Pigment Boards (each board slides straight out along its angle when hovered/tapped)
+  private rackSlots: {
+    group: THREE.Group;
+    origin: THREE.Vector3;
+    target: THREE.Vector3;
+    pull: number;
+  }[] = [];
+  private rackHitMeshes: THREE.Mesh[] = [];
+  private barSliceTools!: THREE.Group;
+  private isDraggingBarSlice = false;
+
+  // 3D Pigment Bar Slicing state
   private barKnife!: THREE.Group;
   private barCutPlane!: THREE.Mesh;
   private barDropHighlight!: THREE.Mesh;
   private barDropArrow!: THREE.Group;
-  private barMat!: THREE.MeshStandardMaterial;
   private barActive = false;
   private barPigmentId = 0;
   private barSliceFrac = 0.25; // 0.06 .. 0.65 of bar width
@@ -62,6 +71,13 @@ export class MillScene {
   private prevMaterialUV: THREE.Vector2 | null = null;
   private raycaster = new THREE.Raycaster();
   private fallbackPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.9);
+  private _ndc = new THREE.Vector2();
+  private _tmpVec3 = new THREE.Vector3();
+  private _tmpUV = new THREE.Vector2();
+  private pointerParallaxX = 0;
+  private pointerParallaxY = 0;
+  private canvasRect!: DOMRect;
+  private cachedClayUnitGeo!: THREE.BoxGeometry;
 
   // Curved silicone flap fold-over animation when slice_and_fold triggers
   private foldFlapAnim: {
@@ -93,6 +109,7 @@ export class MillScene {
 
   public onSliceCut?: (cut: CutEvent) => void;
   public onChopPigment?: (pigmentId: number, grams: number) => void;
+  public onSelectPigment?: (pigmentId: number) => void;
 
   private readonly rollerRadius = 0.95;
   private readonly rollerWidth = 4.6;
@@ -114,23 +131,32 @@ export class MillScene {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 0.98;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xf6efe2);
+    this.scene.background = new THREE.Color(0xefe0cc);
+    this.scene.fog = new THREE.Fog(0xefe0cc, 15, 32);
 
-    // Centered front-elevated Perspective Camera (horizontal rollers + natural 3D depth)
+    // Balanced studio PMREM (rich contrast, clean metallic sheen without washing out colors)
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const studioEnv = this.createPastelStudioEnv();
+    this.scene.environment = pmrem.fromScene(studioEnv, 0.06).texture;
+    this.scene.environmentIntensity = 0.40;
+    pmrem.dispose();
+
+    // Pulled-back front-elevated camera so all 5 top pigment boards & bench props frame cleanly
     const aspect = window.innerWidth / window.innerHeight;
     const fov = aspect < 0.85 ? 46 : 36;
     this.camera = new THREE.PerspectiveCamera(fov, aspect, 0.1, 50);
-    this.camera.position.set(0, 4.35, 6.85);
-    this.camera.lookAt(0, 0.05, 0.15);
+    this.camera.position.set(0, 5.15, 8.15);
+    this.camera.lookAt(0, 0.20, -0.05);
 
     // Zero-copy GPU textures bound to Wasm linear memory
     const views = bridge.getViews();
     this.colorArrayTex = new THREE.DataArrayTexture(views.colorGrid, gridW, gridH, layers);
     this.colorArrayTex.format = THREE.RGBAFormat;
     this.colorArrayTex.type = THREE.UnsignedByteType;
+    this.colorArrayTex.colorSpace = THREE.SRGBColorSpace;
     this.colorArrayTex.minFilter = THREE.LinearFilter;
     this.colorArrayTex.magFilter = THREE.LinearFilter;
     this.colorArrayTex.wrapS = THREE.ClampToEdgeWrapping;
@@ -189,97 +215,287 @@ export class MillScene {
     this.setupLighting();
     this.buildEnvironment();
     this.buildMillMachine();
+    this.cachedClayUnitGeo = this.createClayGeometry(1.0, 0.28, 0.38, 4);
+    this.canvasRect = canvas.getBoundingClientRect();
     this.bindPointerEvents(canvas);
     window.addEventListener('resize', this.handleResize);
   }
 
+  private createPastelStudioEnv(): THREE.Scene {
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color(0xdcc8b0);
+
+    const skyMat = new THREE.MeshBasicMaterial({ color: 0xfff8ee });
+    const topPanel = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), skyMat);
+    topPanel.position.set(0, 8, 0);
+    topPanel.rotation.x = Math.PI / 2;
+    envScene.add(topPanel);
+
+    const warmPanel = new THREE.Mesh(
+      new THREE.PlaneGeometry(12, 9),
+      new THREE.MeshBasicMaterial({ color: 0xffd3a3 })
+    );
+    warmPanel.position.set(7, 3, 4);
+    warmPanel.lookAt(0, 0, 0);
+    envScene.add(warmPanel);
+
+    const coolPanel = new THREE.Mesh(
+      new THREE.PlaneGeometry(12, 9),
+      new THREE.MeshBasicMaterial({ color: 0xbfe2ff })
+    );
+    coolPanel.position.set(-7, 3, -3);
+    coolPanel.lookAt(0, 0, 0);
+    envScene.add(coolPanel);
+
+    const floorBounce = new THREE.Mesh(
+      new THREE.PlaneGeometry(20, 20),
+      new THREE.MeshBasicMaterial({ color: 0x946b54 })
+    );
+    floorBounce.position.set(0, -6, 0);
+    floorBounce.rotation.x = -Math.PI / 2;
+    envScene.add(floorBounce);
+
+    return envScene;
+  }
+
   private setupLighting(): void {
-    const hemi = new THREE.HemisphereLight(0xfff6e8, 0x8b6f5c, 0.95);
+    // Rich shadow-contrast studio lighting (warm sun key + cool/mauve shadow fill)
+    const hemi = new THREE.HemisphereLight(0xfff5e6, 0x7c5848, 0.58);
     this.scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(0xfff1d6, 1.85);
-    key.position.set(6, 10, 5);
+    const key = new THREE.DirectionalLight(0xfff2da, 2.05);
+    key.position.set(5.5, 9.5, 5.5);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
     key.shadow.camera.near = 1;
     key.shadow.camera.far = 25;
-    key.shadow.camera.left = -5;
-    key.shadow.camera.right = 5;
-    key.shadow.camera.top = 5;
-    key.shadow.camera.bottom = -5;
-    key.shadow.bias = -0.001;
+    key.shadow.camera.left = -5.5;
+    key.shadow.camera.right = 5.5;
+    key.shadow.camera.top = 5.5;
+    key.shadow.camera.bottom = -5.5;
+    key.shadow.bias = -0.0008;
     this.scene.add(key);
 
-    const rim = new THREE.DirectionalLight(0xbbe4ff, 0.55);
-    rim.position.set(-6, 4, -5);
+    const rim = new THREE.DirectionalLight(0xb3deff, 0.55);
+    rim.position.set(-6, 4.5, -5);
     this.scene.add(rim);
   }
 
+  private createWoodTextures(): { map: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
+    const size = 256;
+    const colCanvas = document.createElement('canvas');
+    colCanvas.width = size;
+    colCanvas.height = size;
+    const ctx = colCanvas.getContext('2d')!;
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = size;
+    bumpCanvas.height = size;
+    const bCtx = bumpCanvas.getContext('2d')!;
+
+    ctx.fillStyle = '#d8a26a';
+    ctx.fillRect(0, 0, size, size);
+    bCtx.fillStyle = '#808080';
+    bCtx.fillRect(0, 0, size, size);
+
+    for (let y = 0; y < size; y += 2) {
+      const wave = Math.sin(y * 0.08) * 8 + Math.cos(y * 0.23) * 4;
+      const shade = Math.floor(wave + (Math.sin(y * 1.7) * 5));
+      ctx.fillStyle = shade > 0 ? `rgba(255, 232, 198, 0.08)` : `rgba(110, 62, 22, 0.08)`;
+      ctx.fillRect(0, y, size, 2);
+
+      const g = Math.max(0, Math.min(255, 128 + shade * 2));
+      bCtx.fillStyle = `rgb(${g},${g},${g})`;
+      bCtx.fillRect(0, y, size, 2);
+    }
+
+    const map = new THREE.CanvasTexture(colCanvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.repeat.set(3, 2);
+
+    const bump = new THREE.CanvasTexture(bumpCanvas);
+    bump.wrapS = THREE.RepeatWrapping;
+    bump.wrapT = THREE.RepeatWrapping;
+    bump.repeat.set(3, 2);
+
+    return { map, bump };
+  }
+
+  private createBrushedMetalTexture(): THREE.CanvasTexture {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#888888';
+    ctx.fillRect(0, 0, size, size);
+    for (let y = 0; y < size; y++) {
+      const v = 115 + Math.floor(Math.sin(y * 2.9) * 18 + Math.cos(y * 7.1) * 10);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(0, y, size, 1);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(2, 4);
+    return tex;
+  }
+
+  private createContactShadowTexture(): THREE.CanvasTexture {
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const grad = ctx.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2);
+    grad.addColorStop(0, 'rgba(92, 54, 34, 0.30)');
+    grad.addColorStop(0.55, 'rgba(92, 54, 34, 0.12)');
+    grad.addColorStop(1, 'rgba(92, 54, 34, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(canvas);
+    return tex;
+  }
+
+  private createCuttingMatTexture(): THREE.CanvasTexture {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#2c3540';
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i <= size; i += 32) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i, size);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, i);
+      ctx.lineTo(size, i);
+      ctx.stroke();
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(6, 4);
+    return tex;
+  }
+
   private buildEnvironment(): void {
-    // Warm wooden workbench with dark trim bevel
-    const tableMat = new THREE.MeshStandardMaterial({
-      color: 0xd9a066,
-      roughness: 0.78,
-      flatShading: true,
+    // Seamless warm sand studio cyclorama floor (blends into THREE.Fog)
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: 0xe8d5bc,
+      roughness: 0.94,
+      metalness: 0.0,
     });
-    const trimMat = new THREE.MeshStandardMaterial({
-      color: 0xa6703d,
-      roughness: 0.8,
-      flatShading: true,
-    });
-    const table = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.5, 8.2), tableMat);
-    table.position.set(0, -1.45, 0);
-    table.receiveShadow = true;
-    this.scene.add(table);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(70, 70), floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = -1.26;
+    floor.receiveShadow = true;
+    this.scene.add(floor);
 
-    const trim = new THREE.Mesh(new THREE.BoxGeometry(12.4, 0.18, 8.4), trimMat);
-    trim.position.set(0, -1.68, 0);
-    this.scene.add(trim);
-
-    // Open low-poly CMYKW pigment tubs on the left side of the bench
-    const tubMat = new THREE.MeshStandardMaterial({
-      color: 0xf4efe6,
-      roughness: 0.65,
-      flatShading: true,
+    // Stylized dark-slate workshop cutting mat under the mill & props for crisp color contrast
+    const matTex = this.createCuttingMatTexture();
+    const cuttingMat = new THREE.MeshStandardMaterial({
+      map: matTex,
+      roughness: 0.85,
+      metalness: 0.04,
     });
+    const matMesh = new THREE.Mesh(new RoundedBoxGeometry(9.6, 0.06, 5.8, 2, 0.03), cuttingMat);
+    matMesh.position.set(0, -1.24, 0.02);
+    matMesh.receiveShadow = true;
+    this.scene.add(matMesh);
+
+    const aoTex = this.createContactShadowTexture();
+    const aoMat = new THREE.MeshBasicMaterial({
+      map: aoTex,
+      transparent: true,
+      depthWrite: false,
+    });
+
+    // Soft Contact AO shadow beneath the mill machine
+    const millShadow = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 5.4), aoMat);
+    millShadow.rotation.x = -Math.PI / 2;
+    millShadow.position.set(0, -1.205, 0.05);
+    this.scene.add(millShadow);
+
+    // Stylized smooth cylindrical CMYKW pigment jars on the left studio floor
+    const jarMat = new THREE.MeshPhysicalMaterial({
+      color: 0xfffaf2,
+      roughness: 0.35,
+      clearcoat: 0.25,
+    });
+    const jarGeo = new THREE.CylinderGeometry(0.32, 0.34, 0.26, 24);
+    const clayPuckGeo = new THREE.CylinderGeometry(0.25, 0.26, 0.12, 24);
+    const jarAoGeo = new THREE.PlaneGeometry(0.95, 0.95);
+
     PIGMENT_HEX.forEach((hex, idx) => {
-      const tubGroup = new THREE.Group();
-      const base = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.24, 0.66), tubMat);
+      const jarGroup = new THREE.Group();
+      const base = new THREE.Mesh(jarGeo, jarMat);
       base.castShadow = true;
       base.receiveShadow = true;
-      tubGroup.add(base);
+      jarGroup.add(base);
 
       const clay = new THREE.Mesh(
-        new THREE.BoxGeometry(0.52, 0.18, 0.52),
-        new THREE.MeshStandardMaterial({ color: hex, roughness: 0.45, flatShading: true })
+        clayPuckGeo,
+        new THREE.MeshStandardMaterial({ color: hex, roughness: 0.34 })
       );
-      clay.position.y = 0.1;
+      clay.position.y = 0.11;
       clay.castShadow = true;
-      tubGroup.add(clay);
+      jarGroup.add(clay);
+
+      const jarAo = new THREE.Mesh(jarAoGeo, aoMat);
+      jarAo.rotation.x = -Math.PI / 2;
+      jarAo.position.y = -0.125;
+      jarGroup.add(jarAo);
 
       const row = Math.floor(idx / 2);
       const col = idx % 2;
-      tubGroup.position.set(-4.0 + col * 0.82, -1.08, -1.2 + row * 0.85);
-      tubGroup.rotation.y = (idx - 2) * 0.08;
-      this.scene.add(tubGroup);
+      jarGroup.position.set(-4.1 + col * 0.86, -1.11, -1.15 + row * 0.88);
+      this.scene.add(jarGroup);
+    });
+
+    // Playful stacked silicone sample pucks on the right side
+    const sampleColors = [0xf4a261, 0x2a9d8f, 0xe76f51];
+    const puckGeo = new THREE.CylinderGeometry(0.32, 0.34, 0.10, 24);
+    const puckAo = new THREE.Mesh(new THREE.PlaneGeometry(0.92, 0.92), aoMat);
+    puckAo.rotation.x = -Math.PI / 2;
+    puckAo.position.set(3.85, -1.235, 0.85);
+    this.scene.add(puckAo);
+
+    sampleColors.forEach((hex, idx) => {
+      const puck = new THREE.Mesh(
+        puckGeo,
+        new THREE.MeshPhysicalMaterial({ color: hex, roughness: 0.28, clearcoat: 0.35 })
+      );
+      puck.position.set(3.85 + (idx === 2 ? 0.04 : 0), -1.19 + idx * 0.105, 0.85 - (idx === 1 ? 0.03 : 0));
+      puck.castShadow = true;
+      puck.receiveShadow = true;
+      this.scene.add(puck);
     });
   }
 
   private createLowPolyGear(radius: number, teeth: number, color: number): THREE.Group {
     const group = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = new THREE.MeshPhysicalMaterial({
       color,
-      roughness: 0.45,
-      metalness: 0.35,
-      flatShading: true,
+      roughness: 0.36,
+      metalness: 0.25,
+      clearcoat: 0.25,
     });
 
-    const core = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.78, radius * 0.78, 0.24, 12), mat);
+    const core = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.78, radius * 0.78, 0.24, 24), mat);
     core.rotation.z = Math.PI / 2;
     core.castShadow = true;
     group.add(core);
 
-    const toothGeo = new THREE.BoxGeometry(0.22, radius * 0.34, radius * 0.28);
+    const toothGeo = new RoundedBoxGeometry(0.22, radius * 0.34, radius * 0.28, 2, 0.03);
     for (let i = 0; i < teeth; i++) {
       const a = (i / teeth) * Math.PI * 2;
       const tooth = new THREE.Mesh(toothGeo, mat);
@@ -292,62 +508,115 @@ export class MillScene {
   }
 
   private buildMillMachine(): void {
+    const brushedTex = this.createBrushedMetalTexture();
     const steelMat = new THREE.MeshStandardMaterial({
-      color: 0xb2bac6,
-      roughness: 0.32,
-      metalness: 0.25,
+      color: 0xc2cad6,
+      roughness: 0.24,
+      metalness: 0.78,
+      roughnessMap: brushedTex,
+      bumpMap: brushedTex,
+      bumpScale: 0.006,
     });
-    const frameMat = new THREE.MeshStandardMaterial({
-      color: 0x2c6e7a, // Overcooked-inspired industrial teal
-      roughness: 0.55,
-      flatShading: true,
+    const frameMat = new THREE.MeshPhysicalMaterial({
+      color: 0x1b5964, // Rich deep industrial teal
+      roughness: 0.42,
+      metalness: 0.12,
+      clearcoat: 0.32,
+      clearcoatRoughness: 0.28,
     });
-    const accentMat = new THREE.MeshStandardMaterial({
-      color: 0xf47c3c, // Warm orange cheek guards
-      roughness: 0.5,
-      flatShading: true,
+    const accentMat = new THREE.MeshPhysicalMaterial({
+      color: 0xeb6424, // Vivid safety orange cheek guards
+      roughness: 0.38,
+      metalness: 0.10,
+      clearcoat: 0.35,
+      clearcoatRoughness: 0.25,
     });
 
-    // Side cheek housings + bearing caps & bolts
-    const cheekGeo = new THREE.BoxGeometry(0.38, 1.9, 4.4);
+    // Side cheek housings + rounded bearing caps, pillow blocks & bolts
+    const cheekGeo = new RoundedBoxGeometry(0.42, 1.92, 4.46, 3, 0.06);
+    const capGeo = new RoundedBoxGeometry(0.48, 0.28, 4.62, 3, 0.05);
     const boltGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.14, 6);
+    const collarGeo = new THREE.CylinderGeometry(0.44, 0.44, 0.12, 20);
+    const wheelRingGeo = new THREE.TorusGeometry(0.18, 0.035, 10, 20);
     const chromeMat = new THREE.MeshStandardMaterial({
-      color: 0xd0d7e2,
-      roughness: 0.25,
-      metalness: 0.85,
-      flatShading: true,
+      color: 0xd8e0eb,
+      roughness: 0.18,
+      metalness: 0.88,
+      roughnessMap: brushedTex,
+    });
+    const darkSteelMat = new THREE.MeshStandardMaterial({
+      color: 0x3b424d,
+      roughness: 0.38,
+      metalness: 0.75,
     });
 
     for (const side of [-1, 1]) {
+      const sideX = side * (this.rollerWidth / 2 + 0.21);
       const cheek = new THREE.Mesh(cheekGeo, frameMat);
-      cheek.position.set(side * (this.rollerWidth / 2 + 0.19), -0.25, 0);
+      cheek.position.set(sideX, -0.25, 0);
       cheek.castShadow = true;
       cheek.receiveShadow = true;
       this.scene.add(cheek);
 
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.28, 4.55), accentMat);
-      cap.position.set(side * (this.rollerWidth / 2 + 0.19), 0.75, 0);
+      const cap = new THREE.Mesh(capGeo, accentMat);
+      cap.position.set(sideX, 0.75, 0);
       cap.castShadow = true;
       this.scene.add(cap);
 
-      // Bearing blocks & hex bolts on top of cheeks
+      // Bearing pillow blocks & hex bolts at both roller shafts
       for (const bz of [-1.04, 1.04]) {
         const bolt = new THREE.Mesh(boltGeo, chromeMat);
-        bolt.position.set(side * (this.rollerWidth / 2 + 0.19), 0.94, bz);
+        bolt.position.set(sideX, 0.94, bz);
         bolt.castShadow = true;
         this.scene.add(bolt);
+
+        const collar = new THREE.Mesh(collarGeo, darkSteelMat);
+        collar.rotation.z = Math.PI / 2;
+        collar.position.set(side * (this.rollerWidth / 2 + 0.02), 0.1, bz);
+        collar.castShadow = true;
+        this.scene.add(collar);
       }
+
+      // V-shaped cheek guide / nip plow between rollers
+      const plow = new THREE.Mesh(new RoundedBoxGeometry(0.08, 0.56, 0.82, 2, 0.02), accentMat);
+      plow.position.set(side * (this.rollerWidth / 2 - 0.02), 0.58, 0);
+      plow.castShadow = true;
+      this.scene.add(plow);
+
+      // Front nip-gap adjustment handwheel
+      const handwheel = new THREE.Mesh(wheelRingGeo, darkSteelMat);
+      handwheel.rotation.y = Math.PI / 2;
+      handwheel.position.set(side * (this.rollerWidth / 2 + 0.45), 0.1, 1.82);
+      handwheel.castShadow = true;
+      this.scene.add(handwheel);
     }
 
+    // Industrial E-Stop button box on the right-front housing
+    const estopBox = new THREE.Mesh(
+      new RoundedBoxGeometry(0.16, 0.28, 0.28, 2, 0.03),
+      new THREE.MeshStandardMaterial({ color: 0xf4c430, roughness: 0.4 })
+    );
+    estopBox.position.set(this.rollerWidth / 2 + 0.45, -0.35, 1.82);
+    estopBox.castShadow = true;
+    this.scene.add(estopBox);
+
+    const estopBtn = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.09, 0.08, 16),
+      new THREE.MeshStandardMaterial({ color: 0xd92638, roughness: 0.35 })
+    );
+    estopBtn.rotation.z = -Math.PI / 2;
+    estopBtn.position.set(this.rollerWidth / 2 + 0.54, -0.35, 1.82);
+    this.scene.add(estopBtn);
+
     // Stainless steel catch/drip tray beneath the rollers
-    const tray = new THREE.Mesh(new THREE.BoxGeometry(this.rollerWidth - 0.1, 0.12, 3.8), chromeMat);
+    const tray = new THREE.Mesh(new RoundedBoxGeometry(this.rollerWidth - 0.1, 0.12, 3.8, 2, 0.03), chromeMat);
     tray.position.set(0, -1.12, 0);
     tray.receiveShadow = true;
     this.scene.add(tray);
 
     // Front chrome safety/guide bar
     const guideBar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.055, 0.055, this.rollerWidth + 0.3, 10),
+      new THREE.CylinderGeometry(0.055, 0.055, this.rollerWidth + 0.3, 16),
       chromeMat
     );
     guideBar.rotation.z = Math.PI / 2;
@@ -441,30 +710,55 @@ export class MillScene {
     this.scraperBlade.visible = false;
     this.scene.add(this.scraperBlade);
 
-    // 3D Pigment Bar on a wooden cutting board hovering in front when slicing pigment
-    this.barGroup = new THREE.Group();
-    const board = new THREE.Mesh(
-      new THREE.BoxGeometry(this.barLength + 0.45, 0.10, 0.95),
-      new THREE.MeshStandardMaterial({ color: 0xe2b887, roughness: 0.75, flatShading: true })
-    );
-    board.position.y = -0.05;
-    board.castShadow = true;
-    board.receiveShadow = true;
-
-    this.barMat = new THREE.MeshStandardMaterial({
-      color: PIGMENT_HEX[0],
-      roughness: 0.44,
-      flatShading: true,
+    // 5 Angled Sliding Pigment Boards lined up at the top: hover or tap any board to slide it out!
+    const wood = this.createWoodTextures();
+    const boardGeo = new RoundedBoxGeometry(this.barLength + 0.45, 0.10, 0.88, 2, 0.03);
+    const boardMat = new THREE.MeshStandardMaterial({
+      map: wood.map,
+      bumpMap: wood.bump,
+      bumpScale: 0.008,
+      roughness: 0.65,
+      metalness: 0.02,
     });
+    const sharedLoafGeo = this.createClayGeometry(this.barLength, 0.42, 0.56, 8);
 
-    this.barLoafMesh = new THREE.Mesh(
-      this.createClayGeometry(this.barLength, 0.42, 0.56, 10),
-      this.barMat
-    );
-    this.barLoafMesh.position.y = 0.20;
-    this.barLoafMesh.castShadow = true;
+    this.rackSlots = [];
+    this.rackHitMeshes = [];
+    for (let i = 0; i < 5; i++) {
+      const slotGroup = new THREE.Group();
+      const board = new THREE.Mesh(boardGeo, boardMat);
+      board.position.y = -0.05;
+      board.castShadow = true;
+      board.receiveShadow = true;
+      board.userData.pigmentId = i;
 
-    // Crisp cut-plane indicator + angled Putty Scraper showing exact slice position
+      const loafMat = new THREE.MeshPhysicalMaterial({
+        color: PIGMENT_HEX[i],
+        roughness: 0.36,
+        clearcoat: 0.18,
+      });
+      const loaf = new THREE.Mesh(sharedLoafGeo, loafMat);
+      loaf.position.y = 0.20;
+      loaf.castShadow = true;
+      loaf.userData.pigmentId = i;
+
+      slotGroup.add(board, loaf);
+      // Diagonal angle (~60 deg) pointing each board's front-right cutting end toward the roller
+      slotGroup.rotation.set(0.26, -1.05, 0);
+      slotGroup.scale.setScalar(0.52);
+
+      const baseX = (i - 2) * 0.78 - 0.35;
+      const origin = new THREE.Vector3(baseX, 2.02, -1.06);
+      const target = new THREE.Vector3(baseX + 0.32, 1.94, -0.52);
+      slotGroup.position.copy(origin);
+
+      this.scene.add(slotGroup);
+      this.rackSlots.push({ group: slotGroup, origin, target, pull: 0 });
+      this.rackHitMeshes.push(board, loaf);
+    }
+
+    // Shared slicing tools (knife, cut plane, drop highlight & arrow) attached to whichever board slides out
+    this.barSliceTools = new THREE.Group();
     this.barCutPlane = new THREE.Mesh(
       new THREE.BoxGeometry(0.025, 0.52, 0.68),
       new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.88 })
@@ -472,10 +766,8 @@ export class MillScene {
     this.barCutPlane.position.y = 0.22;
 
     this.barKnife = this.createPuttyScraper();
-    // Align blade flush with the YZ cut plane (rotation.y = PI/2) while board angles for clear 3D view
     this.barKnife.rotation.set(0.25, Math.PI / 2, 0);
 
-    // Highlight strip on the board + 3D downward arrow showing the RIGHT piece will drop in
     this.barDropHighlight = new THREE.Mesh(
       new THREE.BoxGeometry(1, 0.02, 0.72),
       new THREE.MeshBasicMaterial({ color: 0xf47c3c, transparent: true, opacity: 0.55 })
@@ -492,19 +784,14 @@ export class MillScene {
     this.barDropArrow.add(stem, head);
     this.barDropArrow.position.y = 0.68;
 
-    this.barGroup.add(
-      board,
-      this.barLoafMesh,
+    this.barSliceTools.add(
       this.barCutPlane,
       this.barKnife,
       this.barDropHighlight,
       this.barDropArrow
     );
-    this.barGroup.position.set(0, 1.92, 1.35);
-    this.barGroup.rotation.set(0.28, -0.35, 0);
-    this.barGroup.scale.set(0.68, 0.68, 0.68);
-    this.barGroup.visible = false;
-    this.scene.add(this.barGroup);
+    this.barSliceTools.visible = false;
+    this.scene.add(this.barSliceTools);
 
     // Kinematic meshing gears on the right side
     this.frontGear = this.createLowPolyGear(0.75, 10, 0xf4a261);
@@ -526,36 +813,36 @@ export class MillScene {
   }
 
   public openPigmentBar(pigmentId: number): void {
-    this.barPigmentId = pigmentId;
+    const pid = Math.max(0, Math.min(this.rackSlots.length - 1, pigmentId));
+    this.barPigmentId = pid;
     this.barActive = true;
     this.scraperActive = false;
     this.isDraggingCut = false;
+    this.isDraggingBarSlice = false;
 
-    const hex = PIGMENT_HEX[pigmentId] ?? 0xffffff;
-    this.barMat.color.setHex(hex);
     this.barSliceFrac = 0.25;
     this.updateBarVisual();
-    this.barGroup.visible = true;
+    this.rackSlots[pid].group.add(this.barSliceTools);
+    this.barSliceTools.visible = true;
   }
 
   public closePigmentBar(): void {
     this.barActive = false;
-    this.barGroup.visible = false;
+    this.isDraggingBarSlice = false;
+    this.barSliceTools.visible = false;
   }
 
   private createPuttyScraper(): THREE.Group {
     const group = new THREE.Group();
     const steelBladeMat = new THREE.MeshStandardMaterial({
       color: 0xd8e0ea,
-      roughness: 0.22,
-      metalness: 0.42,
-      flatShading: true,
+      roughness: 0.20,
+      metalness: 0.82,
     });
-    const gripMat = new THREE.MeshStandardMaterial({
-      color: 0x222428,
-      roughness: 0.62,
-      metalness: 0.08,
-      flatShading: true,
+    const gripMat = new THREE.MeshPhysicalMaterial({
+      color: 0x262930,
+      roughness: 0.48,
+      clearcoat: 0.15,
     });
 
     // Wide trapezoidal stainless-steel scraper blade
@@ -687,20 +974,19 @@ export class MillScene {
   public spawnFallingBlock(pigmentId: number, uNorm: number, grams: number): void {
     if (this.fallingBlock) {
       this.scene.remove(this.fallingBlock.mesh);
-      this.fallingBlock.mesh.geometry.dispose();
       (this.fallingBlock.mesh.material as THREE.Material).dispose();
     }
     // Match the actual sliced width from the 3D pigment bar (3g sliver -> 30g chunk)
     const t = THREE.MathUtils.clamp((grams - 3) / 27, 0, 1);
     const f = 0.06 + t * 0.59;
     const sliceW = this.barLength * f * 0.68;
-    const geo = this.createClayGeometry(sliceW, 0.28, 0.38, 4);
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = new THREE.MeshPhysicalMaterial({
       color: PIGMENT_HEX[pigmentId] ?? 0xffffff,
-      roughness: 0.45,
-      flatShading: true,
+      roughness: 0.36,
+      clearcoat: 0.18,
     });
-    const mesh = new THREE.Mesh(geo, mat);
+    const mesh = new THREE.Mesh(this.cachedClayUnitGeo, mat);
+    mesh.scale.set(sliceW, 1, 1);
     const worldX = (0.5 - uNorm) * (this.rollerWidth - 0.06);
     mesh.position.set(worldX, 3.1, 0.47);
     mesh.rotation.set(0.2, 0.4, 0.15);
@@ -720,30 +1006,11 @@ export class MillScene {
     const gridW = this.bridge.engine.grid_w();
     const gridH = this.bridge.engine.grid_h();
 
-    // Compute per-column silicone mass profile so the rolled bundle reflects the real distribution
-    const colThick = new Float32Array(gridW);
-    for (let u = 0; u < gridW; u++) {
-      let sum = 0;
-      for (let v = 0; v < gridH; v += 8) {
-        sum += views.heightfield[v * gridW + u];
-      }
-      const avgH = sum / (gridH / 8);
-      colThick[u] = avgH + views.bankVolume[u] * 0.4;
-    }
-
-    // Find active coated span so the roll length matches where silicone actually exists
-    let minU = gridW - 1;
-    let maxU = 0;
-    for (let u = 0; u < gridW; u++) {
-      if (colThick[u] > 0.18) {
-        if (u < minU) minU = u;
-        if (u > maxU) maxU = u;
-      }
-    }
-    if (maxU <= minU) {
-      minU = 0;
-      maxU = gridW - 1;
-    }
+    // Compute per-column silicone mass profile in Rust/Wasm (zero JS array allocation)
+    const packedSpan = this.bridge.engine.compute_roll_profile();
+    const minU = (packedSpan >>> 16) & 0xffff;
+    const maxU = packedSpan & 0xffff;
+    const colThick = views.rollColThick;
     const activeFrac = Math.max(0.25, (maxU - minU) / (gridW - 1));
     const rollLen = (this.rollerWidth - 0.14) * activeFrac;
     const centerU = (minU + maxU) * 0.5 / (gridW - 1);
@@ -840,20 +1107,22 @@ export class MillScene {
     return this.rollAnim !== null;
   }
 
-  public syncAndRender(dt: number): void {
-    const views = this.bridge.getViews();
-    this.colorArrayTex.image.data = views.colorGrid;
-    this.colorArrayTex.needsUpdate = true;
+  public syncAndRender(dt: number, uploadTextures = true): void {
+    if (uploadTextures) {
+      const views = this.bridge.getViews();
+      this.colorArrayTex.image.data = views.colorGrid;
+      this.colorArrayTex.needsUpdate = true;
 
-    this.heightTex.image.data = views.heightfield;
-    this.heightTex.needsUpdate = true;
+      this.heightTex.image.data = views.heightfield;
+      this.heightTex.needsUpdate = true;
 
-    this.bankTex.image.data = views.bankColors;
-    this.bankTex.needsUpdate = true;
-    this.bankTex.offset.x = (this.bankTex.offset.x + dt * 0.55) % 1.0;
+      this.bankTex.image.data = views.bankColors;
+      this.bankTex.needsUpdate = true;
+      this.bankTex.offset.x = (this.bankTex.offset.x + dt * 0.55) % 1.0;
 
-    this.bankVolTex.image.data = views.bankVolume;
-    this.bankVolTex.needsUpdate = true;
+      this.bankVolTex.image.data = views.bankVolume;
+      this.bankVolTex.needsUpdate = true;
+    }
 
     // Kinematic roller & gear rotation (top surfaces move into the nip)
     const angle = this.bridge.engine.roller_angle();
@@ -875,11 +1144,14 @@ export class MillScene {
       } else {
         fb.life -= dt;
         const p = 1.0 - Math.max(0, fb.life) / 0.22;
-        fb.mesh.scale.set(1.0 + p * 0.8, Math.max(0.05, 1.0 - p * 0.95), 1.0 + p * 0.8);
+        fb.mesh.scale.set(
+          fb.mesh.scale.x + dt * 2.2,
+          Math.max(0.05, 1.0 - p * 0.95),
+          1.0 + p * 0.8
+        );
         fb.mesh.position.y = 0.86 - p * 0.12;
         if (fb.life <= 0) {
           this.scene.remove(fb.mesh);
-          fb.mesh.geometry.dispose();
           (fb.mesh.material as THREE.Material).dispose();
           this.fallingBlock = null;
         }
@@ -946,7 +1218,18 @@ export class MillScene {
       }
     }
 
-    // Gentle bobbing animation on the drop-side arrow when pigment bar is open
+    // Smoothly slide each of the 5 angled boards forward when selected, and back when idle
+    for (let i = 0; i < this.rackSlots.length; i++) {
+      const slot = this.rackSlots[i];
+      const goal = this.barActive && i === this.barPigmentId ? 1 : 0;
+      if (slot.pull !== goal) {
+        const step = dt * 9.0;
+        slot.pull = goal > slot.pull ? Math.min(1, slot.pull + step) : Math.max(0, slot.pull - step);
+        const ease = 1 - Math.pow(1 - slot.pull, 3);
+        slot.group.position.lerpVectors(slot.origin, slot.target, ease);
+        slot.group.scale.setScalar(THREE.MathUtils.lerp(0.52, 0.58, ease));
+      }
+    }
     if (this.barActive) {
       this.barDropArrow.position.y = 0.70 + Math.sin(performance.now() * 0.006) * 0.06;
     }
@@ -965,6 +1248,13 @@ export class MillScene {
         this.foldFlapAnim = null;
       }
     }
+
+    // Subtle damped camera micro-parallax (Bruno Simon-inspired spatial breathing)
+    const targetCamX = this.pointerParallaxX * 0.24;
+    const targetCamY = 5.15 + this.pointerParallaxY * 0.14;
+    this.camera.position.x += (targetCamX - this.camera.position.x) * Math.min(1, dt * 5.0);
+    this.camera.position.y += (targetCamY - this.camera.position.y) * Math.min(1, dt * 5.0);
+    this.camera.lookAt(0, 0.20, -0.05);
 
     this.renderer.render(this.scene, this.camera);
   }
@@ -1019,55 +1309,84 @@ export class MillScene {
     uv: THREE.Vector2;
     world: THREE.Vector3;
   } | null {
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
+    const rect = this.canvasRect;
+    this._ndc.set(
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1
     );
-    this.raycaster.setFromCamera(ndc, this.camera);
+    this.raycaster.setFromCamera(this._ndc, this.camera);
 
     const hits = this.raycaster.intersectObject(this.siliconeMesh, false);
     if (hits.length > 0 && hits[0].uv) {
-      return { uv: hits[0].uv.clone(), world: hits[0].point.clone() };
+      return { uv: this._tmpUV.copy(hits[0].uv), world: this._tmpVec3.copy(hits[0].point) };
     }
 
     // Forgiving bounding-plane projection for near-miss touch swipes
-    const pt = new THREE.Vector3();
-    if (this.raycaster.ray.intersectPlane(this.fallbackPlane, pt)) {
-      const u = THREE.MathUtils.clamp(0.5 - pt.x / this.rollerWidth, 0, 1);
-      const v = THREE.MathUtils.clamp((pt.z - 0.1) / 2.0 + 0.5, 0, 1);
-      return { uv: new THREE.Vector2(u, v), world: pt };
+    if (this.raycaster.ray.intersectPlane(this.fallbackPlane, this._tmpVec3)) {
+      const u = THREE.MathUtils.clamp(0.5 - this._tmpVec3.x / this.rollerWidth, 0, 1);
+      const v = THREE.MathUtils.clamp((this._tmpVec3.z - 0.1) / 2.0 + 0.5, 0, 1);
+      return { uv: this._tmpUV.set(u, v), world: this._tmpVec3 };
     }
     return null;
   }
 
   private bindPointerEvents(canvas: HTMLCanvasElement): void {
     const getBarHitFrac = (clientX: number, clientY: number): number | null => {
-      const rect = this.renderer.domElement.getBoundingClientRect();
-      const ndc = new THREE.Vector2(
+      const activeSlot = this.rackSlots[this.barPigmentId];
+      if (!activeSlot) return null;
+      const rect = this.canvasRect;
+      this._ndc.set(
         ((clientX - rect.left) / rect.width) * 2 - 1,
         -((clientY - rect.top) / rect.height) * 2 + 1
       );
-      this.raycaster.setFromCamera(ndc, this.camera);
-      const hits = this.raycaster.intersectObject(this.barGroup, true);
+      this.raycaster.setFromCamera(this._ndc, this.camera);
+      const hits = this.raycaster.intersectObject(activeSlot.group, true);
       if (hits.length === 0) return null;
-      const localX = this.barGroup.worldToLocal(hits[0].point.clone()).x;
+      this._tmpVec3.copy(hits[0].point);
+      const localX = activeSlot.group.worldToLocal(this._tmpVec3).x;
       // Right side of the bar is the cut chunk (1 - normalized X)
       const frac = 0.5 - localX / this.barLength;
       return THREE.MathUtils.clamp(frac, 0.06, 0.65);
+    };
+
+    const getRackHitPid = (clientX: number, clientY: number): number | null => {
+      const rect = this.canvasRect;
+      this._ndc.set(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1
+      );
+      this.raycaster.setFromCamera(this._ndc, this.camera);
+      const hits = this.raycaster.intersectObjects(this.rackHitMeshes, false);
+      if (hits.length === 0) return null;
+      const pid = hits[0].object.userData.pigmentId;
+      return typeof pid === 'number' ? pid : null;
     };
 
     canvas.addEventListener('pointerdown', (e) => {
       if (this.barActive) {
         const frac = getBarHitFrac(e.clientX, e.clientY);
         if (frac !== null) {
+          this.isDraggingBarSlice = true;
           this.barSliceFrac = frac;
           this.updateBarVisual();
           canvas.setPointerCapture(e.pointerId);
-        } else {
-          this.closePigmentBar();
+          return;
         }
-        return;
+        const rackPid = getRackHitPid(e.clientX, e.clientY);
+        if (rackPid !== null) {
+          this.openPigmentBar(rackPid);
+          this.onSelectPigment?.(rackPid);
+          return;
+        }
+        this.closePigmentBar();
+        if (!this.scraperActive) return;
+      } else {
+        const rackPid = getRackHitPid(e.clientX, e.clientY);
+        if (rackPid !== null) {
+          this.openPigmentBar(rackPid);
+          this.onSelectPigment?.(rackPid);
+          return;
+        }
       }
 
       if (!this.scraperActive) return;
@@ -1096,13 +1415,38 @@ export class MillScene {
     });
 
     canvas.addEventListener('pointermove', (e) => {
-      if (this.barActive) {
+      const rect = this.canvasRect;
+      this.pointerParallaxX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointerParallaxY = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
+
+      if (this.isDraggingBarSlice && this.barActive) {
         const frac = getBarHitFrac(e.clientX, e.clientY);
         if (frac !== null) {
           this.barSliceFrac = frac;
           this.updateBarVisual();
         }
         return;
+      }
+
+      if (this.barActive) {
+        const frac = getBarHitFrac(e.clientX, e.clientY);
+        if (frac !== null) {
+          this.barSliceFrac = frac;
+          this.updateBarVisual();
+          return;
+        }
+      }
+
+      // Hovering over another board smoothly slides it out
+      if (!this.isDraggingCut && !this.rollAnim) {
+        const rackPid = getRackHitPid(e.clientX, e.clientY);
+        if (rackPid !== null) {
+          if (!this.barActive || this.barPigmentId !== rackPid) {
+            this.openPigmentBar(rackPid);
+            this.onSelectPigment?.(rackPid);
+          }
+          return;
+        }
       }
 
       if (!this.isDraggingCut || !this.cutStartUV || !this.prevMaterialUV) return;
@@ -1113,27 +1457,28 @@ export class MillScene {
       const gridH = this.bridge.engine.grid_h();
       const advectedDelta = (this.bridge.engine.total_v_advected() - this.cutStartAdvected) / gridH;
       const matV = ((hit.uv.y - advectedDelta) % 1 + 1) % 1;
-      const curMatUV = new THREE.Vector2(hit.uv.x, matV);
+      const hitU = hit.uv.x;
 
-      this.bridge.engine.update_peel_cut(curMatUV.x, curMatUV.y);
-      this.prevMaterialUV.copy(curMatUV);
-      this.cutEndUV = curMatUV;
+      this.bridge.engine.update_peel_cut(hitU, matV);
+      this.prevMaterialUV.set(hitU, matV);
+      this.cutEndUV?.set(hitU, matV);
 
       this.scraperBlade.position.copy(hit.world);
       this.scraperBlade.position.y += 0.14;
     });
 
     const finishCut = (e: PointerEvent) => {
-      if (this.barActive) {
+      if (this.isDraggingBarSlice && this.barActive) {
+        this.isDraggingBarSlice = false;
         if (canvas.hasPointerCapture(e.pointerId)) {
           canvas.releasePointerCapture(e.pointerId);
-          // Chop & drop the sliced chunk (clean 3g ~ 30g range)
-          const t = THREE.MathUtils.clamp((this.barSliceFrac - 0.06) / (0.65 - 0.06), 0, 1);
-          const grams = Math.round(3 + t * 27);
-          this.closePigmentBar();
-          if (this.onChopPigment) {
-            this.onChopPigment(this.barPigmentId, grams);
-          }
+        }
+        // Chop & drop the sliced chunk (clean 3g ~ 30g range)
+        const t = THREE.MathUtils.clamp((this.barSliceFrac - 0.06) / (0.65 - 0.06), 0, 1);
+        const grams = Math.round(3 + t * 27);
+        this.closePigmentBar();
+        if (this.onChopPigment) {
+          this.onChopPigment(this.barPigmentId, grams);
         }
         return;
       }
@@ -1171,5 +1516,6 @@ export class MillScene {
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    this.canvasRect = this.renderer.domElement.getBoundingClientRect();
   };
 }

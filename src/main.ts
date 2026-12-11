@@ -9,12 +9,12 @@ async function bootstrap() {
   const canvas = document.getElementById('mill-canvas') as HTMLCanvasElement;
   const presetNameEl = document.getElementById('preset-name')!;
   const targetSwatchEl = document.getElementById('target-swatch')!;
+  const metricDeEl = document.getElementById('metric-de')!;
   const metricHomogEl = document.getElementById('metric-homog')!;
   const metricTimeEl = document.getElementById('metric-time')!;
   const statusToastEl = document.getElementById('status-toast')!;
   const pigmentLogEl = document.getElementById('pigment-log')!;
 
-  const toolHintEl = document.getElementById('tool-hint')!;
   const btnRoll = document.getElementById('btn-roll')!;
   const btnScraper = document.getElementById('btn-scraper')!;
   const btnRestart = document.getElementById('btn-restart')!;
@@ -50,12 +50,44 @@ async function bootstrap() {
   ];
 
   const renderPigmentLog = () => {
-    pigmentLogEl.innerHTML = pigmentLog
+    if (pigmentLog.length === 0) {
+      pigmentLogEl.innerHTML = '';
+      return;
+    }
+
+    const totals = [0, 0, 0, 0, 0];
+    let grandTotal = 0;
+    for (const entry of pigmentLog) {
+      totals[entry.pid] += entry.grams;
+      grandTotal += entry.grams;
+    }
+
+    const summaryItems = totals
+      .map((g, pid) =>
+        g > 0
+          ? `<span class="log-sum-item"><i class="log-dot" style="background:${LOG_META[pid].hex}"></i>${LOG_META[pid].label} ${g}g</span>`
+          : ''
+      )
+      .filter(Boolean)
+      .join('');
+
+    const summaryHtml = `
+      <div class="log-summary">
+        <div class="log-sum-title">TOTAL ${grandTotal}g (${pigmentLog.length})</div>
+        <div class="log-sum-row">${summaryItems}</div>
+      </div>
+    `;
+
+    const entriesHtml = pigmentLog
+      .slice()
+      .reverse()
       .map(
         (entry) =>
           `<span class="log-chip"><i class="log-dot" style="background:${LOG_META[entry.pid].hex}"></i>${LOG_META[entry.pid].label} ${entry.grams}g</span>`
       )
       .join('');
+
+    pigmentLogEl.innerHTML = summaryHtml + entriesHtml;
   };
 
   const bridge = await WasmMillBridge.create(currentPreset);
@@ -135,8 +167,8 @@ async function bootstrap() {
     });
 
     resultGradeEl.textContent = evalRes.grade;
-    resultTitleEl.textContent = deltaE <= 2.0 ? '完美調色出料！' : '出料結算完成';
-    resultSubEl.textContent = `總分 ${evalRes.totalScore} / 100  •  ΔE ${deltaE.toFixed(2)}`;
+    resultTitleEl.textContent = deltaE <= 2.0 ? 'PERFECT MATCH!' : 'BATCH COMPLETE';
+    resultSubEl.textContent = `SCORE ${evalRes.totalScore} / 100  •  ΔE ${deltaE.toFixed(2)}`;
     finishModal.classList.remove('hidden');
   };
 
@@ -145,27 +177,15 @@ async function bootstrap() {
     scraperEnabled = !scraperEnabled;
     btnScraper.setAttribute('aria-pressed', String(scraperEnabled));
     millScene.setScraperMode(scraperEnabled);
-    toolHintEl.textContent = scraperEnabled
-      ? '🔪 刮刀模式：在滾筒上劃線切開翻折'
-      : '🎨 點選色母條切下一塊投入';
   });
 
-  // Pigment buttons bring out the 3D long pigment bar for custom-size slicing
-  const pigmentBtns = document.querySelectorAll<HTMLButtonElement>('.pigment-btn');
-  pigmentBtns.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (isFinished) return;
-      audio.unlock();
-      const pid = Number(btn.dataset.pid || 0);
-      pigmentBtns.forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-
-      scraperEnabled = false;
-      btnScraper.setAttribute('aria-pressed', 'false');
-      millScene.openPigmentBar(pid);
-      toolHintEl.textContent = '🔪 滑動選擇色母條大小，放開即可切下投入！';
-    });
-  });
+  // Top 3D pigment rack hover/tap pull-out callback
+  millScene.onSelectPigment = () => {
+    if (isFinished) return;
+    audio.unlock();
+    scraperEnabled = false;
+    btnScraper.setAttribute('aria-pressed', 'false');
+  };
 
   // Chop & drop the sliced pigment chunk onto the roller
   millScene.onChopPigment = (pid, grams) => {
@@ -179,7 +199,6 @@ async function bootstrap() {
     autoFinishHold = 0;
     pigmentLog.push({ pid, grams });
     renderPigmentLog();
-    toolHintEl.textContent = `✅ 已切下 ${grams}g 投入！可繼續選色或切換刮刀翻折`;
   };
 
   // Swiss-roll 90-degree vertical re-feed button (progressive roll-up -> 90° rotate -> nip feed)
@@ -234,13 +253,8 @@ async function bootstrap() {
       const slowFactor = 1.0;
       bridge.engine.step(dt, slowFactor);
 
-      // Update audio modulation
-      const views = bridge.getViews();
-      let bankAvg = 0;
-      for (let i = 0; i < views.bankVolume.length; i += 8) {
-        bankAvg += views.bankVolume[i];
-      }
-      audio.updateMillModulation(bankAvg / 16, slowFactor);
+      // Update audio modulation using Rust-computed bank average
+      audio.updateMillModulation(bridge.engine.bank_avg(), slowFactor);
 
       // 8 Hz strided metrics polling (ΔE00, homogeneity %, peak-marble trigger)
       metricsAccum += dt;
@@ -252,6 +266,8 @@ async function bootstrap() {
         const homog = e.homogeneity();
         const contrast = e.surface_contrast();
 
+        metricDeEl.textContent = de.toFixed(1);
+        metricDeEl.style.color = de <= 2.0 ? '#16a34a' : de <= 6.0 ? '#d97706' : '';
         metricHomogEl.textContent = `${Math.round(homog)}%`;
         metricTimeEl.textContent = `${Math.floor(elapsedSec)}s`;
 
@@ -265,7 +281,7 @@ async function bootstrap() {
         // Smart Auto-Finish: ΔE00 <= 2.0 AND Homogeneity >= 94% held for 1.2s
         if (hasAddedPigment && de <= 2.0 && homog >= 94.0) {
           autoFinishHold += 0.125;
-          statusToastEl.textContent = '色準與均勻度達標！即將自動出料...';
+          statusToastEl.textContent = 'TARGET MATCHED! AUTO-FINISHING...';
           statusToastEl.classList.remove('hidden');
           if (autoFinishHold >= 1.2) {
             finishAndEvaluate();
@@ -277,7 +293,7 @@ async function bootstrap() {
       }
     }
 
-    millScene.syncAndRender(dt);
+    millScene.syncAndRender(dt, !isFinished);
   };
 
   requestAnimationFrame(loop);

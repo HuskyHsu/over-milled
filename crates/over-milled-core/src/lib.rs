@@ -20,7 +20,7 @@ impl MillEngine {
     #[wasm_bindgen(constructor)]
     pub fn new(preset_idx: usize) -> Self {
         let core = MillCore::new(preset_idx);
-        let m = core.compute_metrics();
+        let m = core.compute_metrics().expect("initial mill has silicone");
         Self {
             core,
             last_avg_rgb: m.avg_rgb,
@@ -153,11 +153,12 @@ impl MillEngine {
     }
 
     pub fn refresh_metrics(&mut self) {
-        let m = self.core.compute_metrics();
-        self.last_avg_rgb = m.avg_rgb;
-        self.last_delta_e = m.delta_e;
-        self.last_homogeneity = m.homogeneity;
-        self.last_contrast = m.surface_contrast;
+        if let Some(m) = self.core.compute_metrics() {
+            self.last_avg_rgb = m.avg_rgb;
+            self.last_delta_e = m.delta_e;
+            self.last_homogeneity = m.homogeneity;
+            self.last_contrast = m.surface_contrast;
+        }
     }
 
     pub fn target_r(&self) -> u8 {
@@ -198,5 +199,22 @@ impl MillEngine {
 
     pub fn fold_count(&self) -> u32 {
         self.core.fold_count
+    }
+
+    pub fn bank_avg(&self) -> f32 {
+        self.core.bank_avg()
+    }
+
+    pub fn compute_roll_profile(&mut self) -> u32 {
+        let (min_u, max_u) = self.core.compute_roll_profile();
+        ((min_u as u32) << 16) | (max_u as u32 & 0xffff)
+    }
+
+    pub fn roll_col_thick_ptr(&self) -> *const f32 {
+        self.core.roll_col_thick.as_ptr()
+    }
+
+    pub fn roll_col_thick_len(&self) -> usize {
+        self.core.roll_col_thick.len()
     }
 }

@@ -54,10 +54,6 @@ export function createSiliconeMaterial(
 
       out vec4 fragColor;
 
-      vec3 srgbToLinear(vec3 c) {
-        return pow(max(c, vec3(0.0)), vec3(2.2));
-      }
-
       vec3 linearToSrgb(vec3 c) {
         return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
       }
@@ -91,7 +87,8 @@ export function createSiliconeMaterial(
 
         for (int z = 7; z >= 0; z--) {
           vec4 samplePx = texture(uColorLayers, vec3(vUv, float(z)));
-          vec3 albedo = srgbToLinear(samplePx.rgb);
+          // uColorLayers uses SRGB8_ALPHA8 so GPU hardware decodes sRGB -> Linear for free
+          vec3 albedo = samplePx.rgb;
           float pigmentDensity = samplePx.a;
 
           // Extinction coefficient sigma_t scales with pigment density
