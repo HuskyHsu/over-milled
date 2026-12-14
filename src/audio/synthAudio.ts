@@ -4,6 +4,7 @@
  */
 export class SynthAudio {
   private ctx: AudioContext | null = null;
+  private motorOsc: OscillatorNode | null = null;
   private motorGain: GainNode | null = null;
   private squishFilter: BiquadFilterNode | null = null;
   private squishGain: GainNode | null = null;
@@ -39,6 +40,7 @@ export class SynthAudio {
     motorFilter.connect(this.motorGain);
     this.motorGain.connect(ctx.destination);
     osc.start();
+    this.motorOsc = osc;
 
     // Soft filtered pink-ish noise for silicone nip squish
     const bufLen = ctx.sampleRate * 2;
@@ -72,29 +74,49 @@ export class SynthAudio {
   public updateMillModulation(rollingBankAvg: number, slowFactor: number): void {
     if (!this.ctx || !this.motorGain || !this.squishGain || !this.squishFilter) return;
     const now = this.ctx.currentTime;
-    this.motorGain.gain.setTargetAtTime(0.02 + 0.03 * slowFactor, now, 0.08);
+    if (this.motorOsc) {
+      this.motorOsc.frequency.setTargetAtTime(52 + 18 * Math.min(3.0, slowFactor), now, 0.08);
+    }
+    this.motorGain.gain.setTargetAtTime(0.02 + 0.025 * Math.min(2.5, slowFactor), now, 0.08);
     this.squishGain.gain.setTargetAtTime(
-      Math.min(0.08, 0.015 + rollingBankAvg * 0.06) * slowFactor,
+      Math.min(0.11, (0.015 + rollingBankAvg * 0.06) * Math.min(2.2, slowFactor)),
       now,
       0.08
     );
-    this.squishFilter.frequency.setTargetAtTime(260 + rollingBankAvg * 220, now, 0.08);
+    this.squishFilter.frequency.setTargetAtTime(260 + rollingBankAvg * 220 + (slowFactor - 1) * 90, now, 0.08);
   }
 
-  public playPigmentDrop(): void {
+  public playPigmentDrop(grams = 15): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
+    const weightNorm = Math.max(0.2, Math.min(1.0, grams / 28));
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(190, now);
-    osc.frequency.exponentialRampToValueAtTime(65, now + 0.14);
-    gain.gain.setValueAtTime(0.22, now);
+    osc.frequency.setValueAtTime(210 - weightNorm * 45, now);
+    osc.frequency.exponentialRampToValueAtTime(58, now + 0.14);
+    gain.gain.setValueAtTime(0.16 + weightNorm * 0.12, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
     osc.connect(gain);
     gain.connect(this.ctx.destination);
     osc.start(now);
     osc.stop(now + 0.17);
+  }
+
+  public playFoldSuccess(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(380, now);
+    osc.frequency.exponentialRampToValueAtTime(560, now + 0.09);
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.13);
   }
 
   public playScraperSlice(): void {

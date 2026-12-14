@@ -220,7 +220,7 @@ body,
   cursor: pointer;
 }
 
-/* Status toast */
+/* Status toast & floating feedback */
 .status-toast {
   position: fixed;
   top: 86px;
@@ -235,6 +235,62 @@ body,
   box-shadow: 0 6px 18px rgba(244, 124, 60, 0.35);
   z-index: 15;
   transition: opacity 0.2s ease;
+}
+
+.delta-toast {
+  position: fixed;
+  bottom: 84px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(30, 36, 43, 0.9);
+  color: #fef3c7;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-weight: 900;
+  font-size: 13px;
+  letter-spacing: 0.03em;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+  z-index: 16;
+  animation: deltaPop 0.95s ease-out forwards;
+}
+
+@keyframes deltaPop {
+  0% { opacity: 0; transform: translate(-50%, 8px) scale(0.92); }
+  18% { opacity: 1; transform: translate(-50%, 0) scale(1.04); }
+  80% { opacity: 1; transform: translate(-50%, -10px) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -16px) scale(0.98); }
+}
+
+.slice-badge {
+  position: fixed;
+  pointer-events: none;
+  transform: translate(-50%, -135%);
+  background: #1e242b;
+  color: #fff;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  z-index: 20;
+  white-space: nowrap;
+}
+
+.game-btn.turbo {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #92400e;
+  box-shadow: 0 4px 0 #d97706, 0 8px 16px rgba(217, 119, 6, 0.18);
+}
+
+.game-btn.turbo.active,
+.game-btn.turbo:active {
+  background: #f59e0b;
+  color: #fff;
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 #b45309, 0 3px 8px rgba(217, 119, 6, 0.24);
 }
 
 .hidden {

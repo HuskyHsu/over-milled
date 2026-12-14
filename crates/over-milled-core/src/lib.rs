@@ -124,6 +124,10 @@ impl MillEngine {
         self.core.finish_fold_cut(u_end, v_end);
     }
 
+    pub fn cancel_peel_cut(&mut self) {
+        self.core.cancel_peel_cut();
+    }
+
     pub fn total_v_advected(&self) -> f32 {
         self.core.total_v_advected
     }

@@ -91,8 +91,8 @@ export function createSiliconeMaterial(
           vec3 albedo = samplePx.rgb;
           float pigmentDensity = samplePx.a;
 
-          // Extinction coefficient sigma_t scales with pigment density
-          float sigma = mix(0.55, 3.20, pigmentDensity);
+          // Extinction coefficient sigma_t scales with pigment density (creamy silicone, bare steel only when peeled thin)
+          float sigma = mix(1.15, 4.20, pigmentDensity);
           float stepAlpha = 1.0 - exp(-sigma * layerThickness * 1.65);
 
           accumColor += transmittance * albedo * stepAlpha;
@@ -108,8 +108,9 @@ export function createSiliconeMaterial(
         float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0);
         float spec = pow(max(dot(N, H), 0.0), 64.0) * 0.42;
 
-        vec3 siliconeLit = accumColor * (0.38 + 0.72 * wrapDiff) + vec3(sssBack) * accumColor;
-        vec3 finalLinear = mix(siliconeLit, steelColor, clamp(transmittance, 0.0, 1.0));
+        vec3 siliconeLit = accumColor * (0.48 + 0.66 * wrapDiff) + vec3(sssBack) * accumColor;
+        // accumColor is already pre-multiplied by (1 - transmittance), so add steel * transmittance directly
+        vec3 finalLinear = siliconeLit + steelColor * clamp(transmittance, 0.0, 1.0);
         finalLinear += vec3(spec) + vec3(fresnel * 0.08);
 
         fragColor = vec4(linearToSrgb(finalLinear), 1.0);

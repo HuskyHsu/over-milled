@@ -9,14 +9,19 @@ async function bootstrap() {
   const canvas = document.getElementById('mill-canvas') as HTMLCanvasElement;
   const presetNameEl = document.getElementById('preset-name')!;
   const targetSwatchEl = document.getElementById('target-swatch')!;
+  const mixedSwatchBoxEl = document.getElementById('mixed-swatch-box')!;
+  const mixedSwatchEl = document.getElementById('mixed-swatch')!;
   const metricDeEl = document.getElementById('metric-de')!;
   const metricHomogEl = document.getElementById('metric-homog')!;
   const metricTimeEl = document.getElementById('metric-time')!;
   const statusToastEl = document.getElementById('status-toast')!;
+  const deltaToastEl = document.getElementById('delta-toast')!;
+  const sliceBadgeEl = document.getElementById('slice-badge')!;
   const pigmentLogEl = document.getElementById('pigment-log')!;
 
   const btnRoll = document.getElementById('btn-roll')!;
   const btnScraper = document.getElementById('btn-scraper')!;
+  const btnTurbo = document.getElementById('btn-turbo')!;
   const btnRestart = document.getElementById('btn-restart')!;
   const btnFinish = document.getElementById('btn-finish')!;
   const btnNextTarget = document.getElementById('btn-next-target')!;
@@ -32,6 +37,7 @@ async function bootstrap() {
   let currentPreset = 0;
   let customTargetLabel = '';
   let scraperEnabled = false;
+  let turboActive = false;
   let isFinished = false;
   let elapsedSec = 0;
   let metricsAccum = 0;
@@ -39,15 +45,29 @@ async function bootstrap() {
   let lastSnapshotTime = 0;
   let autoFinishHold = 0;
   let hasAddedPigment = false;
+  let deltaToastTimer: number | null = null;
   const pigmentLog: { pid: number; grams: number }[] = [];
 
   const LOG_META = [
-    { label: 'C', hex: '#00a8e8' },
-    { label: 'M', hex: '#e6007e' },
-    { label: 'Y', hex: '#ffd400' },
-    { label: 'K', hex: '#222226' },
-    { label: 'W', hex: '#f8f9fa' },
+    { label: 'C', name: 'CYAN', hex: '#00a8e8' },
+    { label: 'M', name: 'MAGENTA', hex: '#e6007e' },
+    { label: 'Y', name: 'YELLOW', hex: '#ffd400' },
+    { label: 'K', name: 'BLACK', hex: '#222226' },
+    { label: 'W', name: 'WHITE', hex: '#f8f9fa' },
   ];
+
+  const showDeltaToast = (text: string) => {
+    deltaToastEl.textContent = text;
+    deltaToastEl.classList.remove('hidden');
+    // Restart CSS keyframe animation cleanly
+    deltaToastEl.style.animation = 'none';
+    void deltaToastEl.offsetWidth;
+    deltaToastEl.style.animation = '';
+    if (deltaToastTimer !== null) window.clearTimeout(deltaToastTimer);
+    deltaToastTimer = window.setTimeout(() => {
+      deltaToastEl.classList.add('hidden');
+    }, 950);
+  };
 
   const renderPigmentLog = () => {
     if (pigmentLog.length === 0) {
@@ -134,7 +154,12 @@ async function bootstrap() {
     pigmentLog.length = 0;
     renderPigmentLog();
     isFinished = false;
+    turboActive = false;
+    btnTurbo.classList.remove('active');
+    mixedSwatchBoxEl.classList.add('hidden');
+    sliceBadgeEl.classList.add('hidden');
     statusToastEl.classList.add('hidden');
+    deltaToastEl.classList.add('hidden');
     finishModal.classList.add('hidden');
     syncTargetUI();
   };
@@ -167,9 +192,45 @@ async function bootstrap() {
     });
 
     resultGradeEl.textContent = evalRes.grade;
-    resultTitleEl.textContent = deltaE <= 2.0 ? 'PERFECT MATCH!' : 'BATCH COMPLETE';
+    resultTitleEl.textContent = deltaE <= 2.2 ? 'PERFECT MATCH!' : deltaE <= 3.5 ? 'GREAT MATCH!' : 'BATCH COMPLETE';
     resultSubEl.textContent = `SCORE ${evalRes.totalScore} / 100  •  ΔE ${deltaE.toFixed(2)}`;
     finishModal.classList.remove('hidden');
+  };
+
+  // Turbo hold (button + Spacebar) for 2.5x milling speed
+  const setTurbo = (active: boolean) => {
+    turboActive = active && !isFinished;
+    btnTurbo.classList.toggle('active', turboActive);
+  };
+  btnTurbo.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    audio.unlock();
+    setTurbo(true);
+  });
+  window.addEventListener('pointerup', () => setTurbo(false));
+  window.addEventListener('pointercancel', () => setTurbo(false));
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && !e.repeat && document.activeElement?.tagName !== 'BUTTON') {
+      e.preventDefault();
+      audio.unlock();
+      setTurbo(true);
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'Space') setTurbo(false);
+  });
+
+  // Live slice weight badge while dragging across pigment bar
+  millScene.onSlicePreview = (info) => {
+    if (!info || isFinished) {
+      sliceBadgeEl.classList.add('hidden');
+      return;
+    }
+    const meta = LOG_META[info.pid] ?? LOG_META[0];
+    sliceBadgeEl.textContent = `${meta.name} · ${info.grams}g`;
+    sliceBadgeEl.style.left = `${info.clientX}px`;
+    sliceBadgeEl.style.top = `${info.clientY}px`;
+    sliceBadgeEl.classList.remove('hidden');
   };
 
   // Scraper mode toggle
@@ -194,11 +255,13 @@ async function bootstrap() {
     const uNorm = bridge.engine.cut_and_drop_pigment(pid, grams);
     millScene.spawnFallingBlock(pid, uNorm, grams);
     audio.playScraperSlice();
-    setTimeout(() => audio.playPigmentDrop(), 120);
+    setTimeout(() => audio.playPigmentDrop(grams), 120);
     hasAddedPigment = true;
     autoFinishHold = 0;
     pigmentLog.push({ pid, grams });
     renderPigmentLog();
+    const meta = LOG_META[pid] ?? LOG_META[0];
+    showDeltaToast(`+${meta.label} ${grams}g`);
   };
 
   // Swiss-roll 90-degree vertical re-feed button (progressive roll-up -> 90° rotate -> nip feed)
@@ -206,11 +269,17 @@ async function bootstrap() {
     if (isFinished || millScene.isRolling()) return;
     audio.unlock();
     audio.playScraperSlice();
+    bridge.engine.refresh_metrics();
+    const preHomog = bridge.engine.homogeneity();
     millScene.triggerRollAndRefeed(
       (frac) => bridge.engine.set_peel_progress(frac),
       () => {
         bridge.engine.feed_roll_90();
-        audio.playPigmentDrop();
+        bridge.engine.refresh_metrics();
+        const gain = Math.round(bridge.engine.homogeneity() - preHomog);
+        audio.playPigmentDrop(22);
+        audio.playFoldSuccess();
+        showDeltaToast(gain > 0 ? `ROLLED! MIX +${gain}%` : 'ROLLED 90°');
         autoFinishHold = 0;
       },
       (delta) => bridge.engine.feed_roll_increment(delta)
@@ -222,8 +291,14 @@ async function bootstrap() {
   millScene.onSliceCut = ({ u1, v1 }) => {
     if (isFinished) return;
     audio.unlock();
+    bridge.engine.refresh_metrics();
+    const preHomog = bridge.engine.homogeneity();
     bridge.engine.finish_fold_cut(u1, v1);
+    bridge.engine.refresh_metrics();
+    const gain = Math.round(bridge.engine.homogeneity() - preHomog);
     audio.playScraperSlice();
+    audio.playFoldSuccess();
+    showDeltaToast(gain > 0 ? `FOLD! MIX +${gain}%` : 'FOLDED!');
     autoFinishHold = 0;
   };
 
@@ -249,8 +324,7 @@ async function bootstrap() {
 
     if (!isFinished) {
       elapsedSec += dt;
-      // Keep roller spinning at 1.0x speed during scraper cuts so swipe speed naturally controls cut angle!
-      const slowFactor = 1.0;
+      const slowFactor = turboActive ? 2.5 : 1.0;
       bridge.engine.step(dt, slowFactor);
 
       // Update audio modulation using Rust-computed bank average
@@ -267,9 +341,17 @@ async function bootstrap() {
         const contrast = e.surface_contrast();
 
         metricDeEl.textContent = de.toFixed(1);
-        metricDeEl.style.color = de <= 2.0 ? '#16a34a' : de <= 6.0 ? '#d97706' : '';
+        metricDeEl.style.color = de <= 3.5 ? '#16a34a' : de <= 7.0 ? '#d97706' : '';
         metricHomogEl.textContent = `${Math.round(homog)}%`;
         metricTimeEl.textContent = `${Math.floor(elapsedSec)}s`;
+
+        // Reveal MIXED confirmation swatch only after silicone is genuinely homogenized (>= 88%)
+        if (hasAddedPigment && homog >= 88.0) {
+          mixedSwatchEl.style.backgroundColor = `rgb(${e.avg_r()}, ${e.avg_g()}, ${e.avg_b()})`;
+          mixedSwatchBoxEl.classList.remove('hidden');
+        } else {
+          mixedSwatchBoxEl.classList.add('hidden');
+        }
 
         // Offscreen peak-marble snapshot (throttled >= 0.5s, zero GPU stall)
         if (hasAddedPigment && contrast > peakContrast * 0.92 && now - lastSnapshotTime > 500) {
@@ -278,12 +360,12 @@ async function bootstrap() {
           millScene.capturePeakMarble();
         }
 
-        // Smart Auto-Finish: ΔE00 <= 2.0 AND Homogeneity >= 94% held for 1.2s
-        if (hasAddedPigment && de <= 2.0 && homog >= 94.0) {
+        // Smart Auto-Finish: ΔE00 <= 3.5 AND Homogeneity >= 90% held for 0.8s
+        if (hasAddedPigment && de <= 3.5 && homog >= 90.0) {
           autoFinishHold += 0.125;
           statusToastEl.textContent = 'TARGET MATCHED! AUTO-FINISHING...';
           statusToastEl.classList.remove('hidden');
-          if (autoFinishHold >= 1.2) {
+          if (autoFinishHold >= 0.8) {
             finishAndEvaluate();
           }
         } else {

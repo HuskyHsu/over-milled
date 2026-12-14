@@ -21,6 +21,10 @@
 
         <div class="target-card">
           <div class="swatches-pair">
+            <div class="swatch-box hidden" id="mixed-swatch-box">
+              <div class="swatch-color" id="mixed-swatch"></div>
+              <span class="swatch-label">MIXED</span>
+            </div>
             <div class="swatch-box">
               <div class="swatch-color" id="target-swatch"></div>
               <span class="swatch-label">TARGET</span>
@@ -35,8 +39,10 @@
         </div>
       </header>
 
-      <!-- Auto-finish / status toast -->
+      <!-- Auto-finish / status toast & floating feedback -->
       <div id="status-toast" class="status-toast hidden"></div>
+      <div id="delta-toast" class="delta-toast hidden"></div>
+      <div id="slice-badge" class="slice-badge hidden"></div>
 
       <!-- Independent Tactile Game Controls -->
       <footer class="hud-bottom-dock">
@@ -53,6 +59,10 @@
           <button id="btn-scraper" class="game-btn tool" aria-pressed="false">
             <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4l6 6-4 4-6-6z"/><path d="M10 8l-6 6v4h4l6-6"/></svg>
             <span>SCRAPER FOLD</span>
+          </button>
+          <button id="btn-turbo" class="game-btn turbo" title="Hold (or Space) for 2.5x milling speed">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span>TURBO</span>
           </button>
         </div>
 

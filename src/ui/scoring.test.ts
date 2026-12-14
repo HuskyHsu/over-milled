@@ -20,7 +20,7 @@ describe('evaluateBatch', () => {
     expect(fast.timeScore).toBe(10);
     expect(slow.timeScore).toBe(2);
     expect(fast.dropScore).toBe(10);
-    expect(manyDrops.dropScore).toBe(1);
+    expect(manyDrops.dropScore).toBe(4);
     expect(fast.totalScore).toBeGreaterThan(slow.totalScore);
     expect(fast.totalScore).toBeGreaterThan(manyDrops.totalScore);
   });

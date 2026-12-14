@@ -110,6 +110,7 @@ export class MillScene {
   public onSliceCut?: (cut: CutEvent) => void;
   public onChopPigment?: (pigmentId: number, grams: number) => void;
   public onSelectPigment?: (pigmentId: number) => void;
+  public onSlicePreview?: (info: { pid: number; grams: number; clientX: number; clientY: number } | null) => void;
 
   private readonly rollerRadius = 0.95;
   private readonly rollerWidth = 4.6;
@@ -690,7 +691,7 @@ export class MillScene {
           '#include <begin_vertex>',
           `#include <begin_vertex>
            float bVol = texture2D(uBankVolTex, vec2(uv.y, 0.5)).r;
-           float radScale = clamp(1.35 * sqrt(max(bVol, 0.0)), 0.0, 2.35);
+           float radScale = clamp(1.05 * sqrt(max(bVol, 0.0)), 0.0, 1.55);
            float ripple = sin(uv.x * 18.8495 + uv.y * 28.0) * 0.015
                         + cos(uv.x * 12.5663 - uv.y * 16.0) * 0.010;
            float finalRad = radScale * (1.0 + ripple * clamp(bVol, 0.2, 1.0));
@@ -701,7 +702,7 @@ export class MillScene {
     const bankGeo = new THREE.CylinderGeometry(0.32, 0.32, this.rollerWidth - 0.14, 24, 128, true);
     this.bankMesh = new THREE.Mesh(bankGeo, this.bankMat);
     this.bankMesh.rotation.z = Math.PI / 2;
-    this.bankMesh.position.set(0, 0.42, 0.0);
+    this.bankMesh.position.set(0, 0.48, 0.0);
     this.bankMesh.castShadow = true;
     this.scene.add(this.bankMesh);
 
@@ -919,17 +920,19 @@ export class MillScene {
     return geo;
   }
 
-  private spawnCurvedFoldFlap(u0: number, u1: number): void {
+  private spawnCurvedFoldFlap(_u0: number, u1: number): void {
     if (this.foldFlapAnim) {
       this.scene.remove(this.foldFlapAnim.pivot);
       this.foldFlapAnim.mesh.geometry.dispose();
       (this.foldFlapAnim.mesh.material as THREE.Material).dispose();
     }
-    const midU = (u0 + u1) * 0.5;
-    const foldFromLeft = midU < 0.5;
-    const pivotX = (0.5 - midU) * (this.rollerWidth - 0.15);
-    const cutSpan = Math.max(0.18, Math.abs(u1 - u0));
-    const flapW = cutSpan * (this.rollerWidth - 0.15);
+    const spanW = this.rollerWidth - 0.15;
+    const clampedU1 = THREE.MathUtils.clamp(u1, 0.04, 0.96);
+    // Hinge at the cut line u1; fold the smaller side so the flap never swings outside the roller cheeks
+    const foldLeftToRight = clampedU1 <= 0.5;
+    const flapSpan = Math.max(0.08, foldLeftToRight ? clampedU1 : 1.0 - clampedU1);
+    const pivotX = (0.5 - clampedU1) * spanW;
+    const flapW = flapSpan * spanW;
 
     // Curved silicone arc matching the front roller curvature
     const flapGeo = new THREE.CylinderGeometry(
@@ -955,7 +958,7 @@ export class MillScene {
     const mesh = new THREE.Mesh(flapGeo, flapMat);
     mesh.rotation.z = Math.PI / 2;
     // Offset relative to pivot so hinging around Z folds the flap cleanly onto the opposite side
-    mesh.position.set(foldFromLeft ? flapW * 0.5 : -flapW * 0.5, 0, 0);
+    mesh.position.set(foldLeftToRight ? flapW * 0.5 : -flapW * 0.5, 0, 0);
 
     const pivot = new THREE.Group();
     pivot.position.set(pivotX, 0.14, 1.04);
@@ -967,7 +970,7 @@ export class MillScene {
       pivot,
       progress: 0,
       duration: 0.95,
-      flipSign: foldFromLeft ? -1 : 1,
+      flipSign: foldLeftToRight ? -1 : 1,
     };
   }
 
@@ -1094,7 +1097,7 @@ export class MillScene {
       startX,
       rollLen,
       progress: 0,
-      duration: 2.4,
+      duration: 1.45,
       applied: false,
       lastFeedP: 0,
       onPeelProgress,
@@ -1369,6 +1372,9 @@ export class MillScene {
           this.isDraggingBarSlice = true;
           this.barSliceFrac = frac;
           this.updateBarVisual();
+          const t = THREE.MathUtils.clamp((this.barSliceFrac - 0.06) / (0.65 - 0.06), 0, 1);
+          const grams = Math.round(3 + t * 27);
+          this.onSlicePreview?.({ pid: this.barPigmentId, grams, clientX: e.clientX, clientY: e.clientY });
           canvas.setPointerCapture(e.pointerId);
           return;
         }
@@ -1393,11 +1399,8 @@ export class MillScene {
       const hit = this.getRollerUVFromPointer(e.clientX, e.clientY);
       if (!hit) return;
 
-      // Must start cutting from the left (u < 0.25) or right (u > 0.75) edge!
-      if (hit.uv.x > 0.25 && hit.uv.x < 0.75) {
-        return;
-      }
-      const fromLeft = hit.uv.x <= 0.25;
+      // Snap to nearest roller edge (left or right) so swiping anywhere on the roller works immediately
+      const fromLeft = hit.uv.x <= 0.5;
       const snappedU0 = fromLeft ? 0.0 : 1.0;
 
       this.isDraggingCut = true;
@@ -1425,6 +1428,9 @@ export class MillScene {
           this.barSliceFrac = frac;
           this.updateBarVisual();
         }
+        const t = THREE.MathUtils.clamp((this.barSliceFrac - 0.06) / (0.65 - 0.06), 0, 1);
+        const grams = Math.round(3 + t * 27);
+        this.onSlicePreview?.({ pid: this.barPigmentId, grams, clientX: e.clientX, clientY: e.clientY });
         return;
       }
 
@@ -1433,8 +1439,12 @@ export class MillScene {
         if (frac !== null) {
           this.barSliceFrac = frac;
           this.updateBarVisual();
+          const t = THREE.MathUtils.clamp((this.barSliceFrac - 0.06) / (0.65 - 0.06), 0, 1);
+          const grams = Math.round(3 + t * 27);
+          this.onSlicePreview?.({ pid: this.barPigmentId, grams, clientX: e.clientX, clientY: e.clientY });
           return;
         }
+        this.onSlicePreview?.(null);
       }
 
       // Hovering over another board smoothly slides it out
@@ -1476,6 +1486,7 @@ export class MillScene {
         // Chop & drop the sliced chunk (clean 3g ~ 30g range)
         const t = THREE.MathUtils.clamp((this.barSliceFrac - 0.06) / (0.65 - 0.06), 0, 1);
         const grams = Math.round(3 + t * 27);
+        this.onSlicePreview?.(null);
         this.closePigmentBar();
         if (this.onChopPigment) {
           this.onChopPigment(this.barPigmentId, grams);
@@ -1498,6 +1509,8 @@ export class MillScene {
           u1: this.cutEndUV.x,
           v1: this.cutEndUV.y,
         });
+      } else {
+        this.bridge.engine.cancel_peel_cut();
       }
       this.cutStartUV = null;
       this.cutEndUV = null;
