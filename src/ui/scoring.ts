@@ -29,8 +29,8 @@ export function evaluateBatch(
   const homNorm = Math.max(0, Math.min(1, homogeneityPct / 90));
   const homogeneityScore = Math.round(homNorm * 25);
 
-  // 10 pts for time efficiency (<= 35s = 10 pts, >= 110s = 2 pts)
-  const timeNorm = Math.max(0, Math.min(1, (110 - Math.max(35, elapsedSec)) / (110 - 35)));
+  // 10 pts for time efficiency (<= 12s = 10 pts, >= 32s = 2 pts)
+  const timeNorm = Math.max(0, Math.min(1, (32 - Math.max(12, elapsedSec)) / (32 - 12)));
   const timeScore = Math.round(2 + timeNorm * 8);
 
   // 10 pts for recipe precision (<= 5 drops = 10 pts, -1.5 pts per extra drop)

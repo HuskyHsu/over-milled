@@ -109,6 +109,45 @@ pub fn mix_concentrations_to_srgb_u8(conc: &[f32; PIGMENT_COUNT], base_weight: f
     rgb
 }
 
+/// Fast LUT-accelerated 6-band Kubelka-Munk evaluation returning `[R, G, B, A]`.
+/// Alpha encodes pigment opacity/density (72 = pure translucent silicone base, 255 = opaque).
+#[inline]
+pub fn mix_concentrations_to_rgba_u8(conc: &[f32; PIGMENT_COUNT], base_weight: f32) -> [u8; 4] {
+    let mut r_bands = [0.0f32; BANDS];
+    let w_base = base_weight.max(0.05);
+
+    for b in 0..BANDS {
+        let mut k_sum = BASE_SILICONE.k[b] * w_base;
+        let mut s_sum = BASE_SILICONE.s[b] * w_base;
+        for p in 0..PIGMENT_COUNT {
+            let c = conc[p].max(0.0);
+            k_sum += PIGMENTS[p].k[b] * c;
+            s_sum += PIGMENTS[p].s[b] * c;
+        }
+        let ratio = k_sum / s_sum.max(1e-4);
+        r_bands[b] = (1.0 + ratio - (ratio * ratio + 2.0 * ratio).sqrt()).clamp(0.0, 1.0);
+    }
+
+    let luts = km_luts();
+    let mut rgba = [0u8; 4];
+    for ch in 0..3 {
+        let mut lin = 0.0f32;
+        for b in 0..BANDS {
+            lin += BAND_TO_LINEAR_RGB[ch][b] * r_bands[b];
+        }
+        let idx = (lin.clamp(0.0, 1.0) * 1024.0 + 0.5) as usize;
+        rgba[ch] = luts.linear_to_srgb_u8[idx.min(1024)];
+    }
+
+    let total_c = conc[0].max(0.0)
+        + conc[1].max(0.0)
+        + conc[2].max(0.0)
+        + conc[3].max(0.0)
+        + conc[4].max(0.0);
+    rgba[3] = (72.0 + total_c * 320.0).round().clamp(72.0, 255.0) as u8;
+    rgba
+}
+
 use std::sync::OnceLock;
 
 struct KmLuts {
@@ -252,7 +291,7 @@ pub fn target_srgb_for_preset(preset_idx: usize) -> [u8; 3] {
 /// - Tier 1 (CMY chromatic pigments, high weight): 1-2 primaries ONLY (never 3, avoiding Morandi grey).
 /// - Tier 2 (KW black/white modifiers, low weight): sparse doses for occasional tints/shades.
 /// Forward-simulated through the exact same 6-band Kubelka-Munk solver.
-pub fn random_solvable_target_srgb(seed: u32) -> [u8; 3] {
+pub fn random_solvable_target_with_recipe(seed: u32) -> ([u8; 3], [f32; PIGMENT_COUNT]) {
     let mut s = seed ^ 0x9E37_79B9;
     if s == 0 {
         s = 0x1234_5678;
@@ -264,28 +303,37 @@ pub fn random_solvable_target_srgb(seed: u32) -> [u8; 3] {
         (s as f32) / (u32::MAX as f32)
     };
 
-    let mut conc = [0.0f32; PIGMENT_COUNT];
+    let mut grams = [0.0f32; PIGMENT_COUNT];
 
     // Tier 1: Pure 1- or 2-primary chromatic CMY lottery (produces vivid Red, Green, Blue, Orange, etc.)
     let p1 = (next_f() * 3.0) as usize % 3;
     let p2 = (p1 + 1 + ((next_f() * 2.0) as usize % 2)) % 3;
-    conc[p1] = (12.0 + next_f() * 36.0) / 85.0;
+    grams[p1] = (12.0 + next_f() * 36.0).round();
     if next_f() > 0.22 {
         // Asymmetric ratio so we get scarlet, lime, violet, sky, tangerine—not muddy 50/50
-        conc[p2] = (5.0 + next_f() * 28.0) / 85.0;
+        grams[p2] = (5.0 + next_f() * 28.0).round();
     }
 
     // Tier 2: Achromatic KW modifier lottery (low weight so vivid colors dominate)
     let kw_roll = next_f();
     if kw_roll < 0.20 {
         // Light White tint (20% chance)
-        conc[4] = (3.0 + next_f() * 10.0) / 85.0;
+        grams[4] = (3.0 + next_f() * 10.0).round();
     } else if kw_roll < 0.28 {
         // Subtle Black shade (8% chance)
-        conc[3] = (1.5 + next_f() * 3.5) / 85.0;
+        grams[3] = (1.5 + next_f() * 3.5).round();
     }
 
-    mix_concentrations_to_srgb_u8(&conc, 1.0)
+    let mut conc = [0.0f32; PIGMENT_COUNT];
+    for i in 0..PIGMENT_COUNT {
+        conc[i] = grams[i] / 85.0;
+    }
+
+    (mix_concentrations_to_srgb_u8(&conc, 1.0), grams)
+}
+
+pub fn random_solvable_target_srgb(seed: u32) -> [u8; 3] {
+    random_solvable_target_with_recipe(seed).0
 }
 
 #[cfg(test)]

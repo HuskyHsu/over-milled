@@ -4,6 +4,15 @@ import { MillScene } from './render/millScene';
 import { SynthAudio } from './audio/synthAudio';
 import { evaluateBatch } from './ui/scoring';
 import { renderPantoneCard } from './ui/pantoneCard';
+import {
+  ArcadeRunState,
+  createInitialArcadeRun,
+  getStageConfig,
+  getStageTimeLimit,
+  resolveStageOutcome,
+} from './ui/arcadeMode';
+import { computeColorHint } from './ui/colorHint';
+import { renderArcadeCard } from './ui/arcadeCard';
 
 async function bootstrap() {
   const canvas = document.getElementById('mill-canvas') as HTMLCanvasElement;
@@ -13,11 +22,23 @@ async function bootstrap() {
   const mixedSwatchEl = document.getElementById('mixed-swatch')!;
   const metricDeEl = document.getElementById('metric-de')!;
   const metricHomogEl = document.getElementById('metric-homog')!;
+  const mixProgressFillEl = document.getElementById('mix-progress-fill') as HTMLElement | null;
+  const metricTimeLabelEl = document.getElementById('metric-time-label')!;
   const metricTimeEl = document.getElementById('metric-time')!;
+  const metricHintEl = document.getElementById('metric-hint')!;
   const statusToastEl = document.getElementById('status-toast')!;
   const deltaToastEl = document.getElementById('delta-toast')!;
   const sliceBadgeEl = document.getElementById('slice-badge')!;
   const pigmentLogEl = document.getElementById('pigment-log')!;
+
+  const btnModeToggle = document.getElementById('btn-mode-toggle')!;
+  const btnCheatToggle = document.getElementById('btn-cheat-toggle')!;
+  const arcadeBarEl = document.getElementById('arcade-bar')!;
+  const arcStageEl = document.getElementById('arc-stage')!;
+  const arcScoreEl = document.getElementById('arc-score')!;
+  const arcComboEl = document.getElementById('arc-combo')!;
+  const arcBankEl = document.getElementById('arc-bank')!;
+  const cheatBannerEl = document.getElementById('cheat-banner')!;
 
   const btnRoll = document.getElementById('btn-roll')!;
   const btnScraper = document.getElementById('btn-scraper')!;
@@ -36,6 +57,13 @@ async function bootstrap() {
 
   let currentPreset = 0;
   let customTargetLabel = '';
+  let gameMode: 'arcade' | 'zen' = 'arcade';
+  let cheatEnabled = false;
+  let arcadeState: ArcadeRunState = createInitialArcadeRun();
+  let stageTimeLimit = getStageTimeLimit(1, 0);
+  let stageRemainingSec = stageTimeLimit;
+  let stageTransitioning = false;
+  let stageTransitionTimer: number | null = null;
   let scraperEnabled = false;
   let turboActive = false;
   let isFinished = false;
@@ -117,6 +145,44 @@ async function bootstrap() {
   const unlockAudioOnce = () => audio.unlock();
   window.addEventListener('pointerdown', unlockAudioOnce, { once: true });
 
+  const syncCheatUI = () => {
+    if (!cheatEnabled) {
+      cheatBannerEl.classList.add('hidden');
+      return;
+    }
+    const e = bridge.engine;
+    const parts: string[] = [];
+    for (let pid = 0; pid < LOG_META.length; pid++) {
+      const g = Math.round(e.target_recipe_gram(pid));
+      if (g > 0) parts.push(`${LOG_META[pid].label} ${g}g`);
+    }
+    cheatBannerEl.textContent = parts.length > 0 ? `ANSWER: ${parts.join(' · ')}` : 'ANSWER: BASE';
+    cheatBannerEl.classList.remove('hidden');
+  };
+
+  const syncArcadeHUD = () => {
+    const isArcade = gameMode === 'arcade';
+    arcadeBarEl.classList.toggle('hidden', !isArcade);
+    btnNextTarget.classList.toggle('hidden', isArcade);
+    btnModeToggle.textContent = isArcade ? 'ARCADE' : 'ZEN';
+    btnModeToggle.classList.toggle('active', isArcade);
+    metricTimeLabelEl.textContent = isArcade ? 'LEFT' : 'TIME';
+
+    if (isArcade) {
+      const cfg = getStageConfig(arcadeState.stage);
+      arcStageEl.textContent = `STAGE ${arcadeState.stage}`;
+      arcScoreEl.textContent = `${arcadeState.totalScore.toLocaleString()} PTS`;
+      arcComboEl.textContent = `${arcadeState.combo.toFixed(2)}x`;
+      if (arcadeState.bankedSec > 0) {
+        arcBankEl.textContent = `+${arcadeState.bankedSec}s BANK`;
+        arcBankEl.classList.remove('hidden');
+      } else {
+        arcBankEl.classList.add('hidden');
+      }
+      presetNameEl.textContent = `Stage ${arcadeState.stage} · ${cfg.label} (ΔE≤${cfg.maxDeltaE})`;
+    }
+  };
+
   const syncTargetUI = () => {
     const e = bridge.engine;
     const hex =
@@ -125,11 +191,20 @@ async function bootstrap() {
         .map((v) => v.toString(16).padStart(2, '0'))
         .join('')
         .toUpperCase();
-    presetNameEl.textContent = customTargetLabel || e.preset_name(currentPreset);
+    if (gameMode === 'zen') {
+      presetNameEl.textContent = customTargetLabel || e.preset_name(currentPreset);
+    }
     targetSwatchEl.style.backgroundColor = hex;
+    syncCheatUI();
+    syncArcadeHUD();
   };
 
   const resetBatch = (presetIdx: number, randomize = false) => {
+    if (stageTransitionTimer !== null) {
+      window.clearTimeout(stageTransitionTimer);
+      stageTransitionTimer = null;
+    }
+    stageTransitioning = false;
     currentPreset = presetIdx % bridge.engine.preset_count();
     bridge.engine.reset(currentPreset);
     if (randomize) {
@@ -148,6 +223,11 @@ async function bootstrap() {
     }
     millScene.resetSnapshot();
     elapsedSec = 0;
+    stageTimeLimit = getStageTimeLimit(arcadeState.stage, arcadeState.bankedSec);
+    stageRemainingSec = stageTimeLimit;
+    metricTimeEl.classList.remove('time-danger');
+    metricHintEl.textContent = 'ADD PIGMENT';
+    if (mixProgressFillEl) mixProgressFillEl.style.width = '0%';
     peakContrast = 0;
     autoFinishHold = 0;
     hasAddedPigment = false;
@@ -164,7 +244,71 @@ async function bootstrap() {
     syncTargetUI();
   };
 
+  const startNewArcadeRun = () => {
+    arcadeState = createInitialArcadeRun();
+    resetBatch(0, true);
+  };
+
+  const resolveArcadeStage = (isTimeout: boolean) => {
+    if (isFinished || stageTransitioning) return;
+    stageTransitioning = true;
+    statusToastEl.classList.add('hidden');
+
+    bridge.engine.refresh_metrics();
+    const e = bridge.engine;
+    const deltaE = e.delta_e();
+    const homog = e.homogeneity();
+    const evalRes = evaluateBatch(deltaE, homog, elapsedSec, pigmentLog.length);
+    const outcome = resolveStageOutcome(arcadeState, evalRes, stageRemainingSec, isTimeout);
+
+    if (outcome.passed) {
+      audio.playFinishChime();
+      arcadeState.totalScore += outcome.pointsEarned;
+      arcadeState.combo = outcome.nextCombo;
+      arcadeState.maxCombo = Math.max(arcadeState.maxCombo, outcome.nextCombo);
+      arcadeState.bankedSec = outcome.nextBankedSec;
+      arcadeState.clearedStages.push({
+        stage: arcadeState.stage,
+        targetRgb: [e.target_r(), e.target_g(), e.target_b()],
+        mixedRgb: [e.avg_r(), e.avg_g(), e.avg_b()],
+        score: evalRes.totalScore,
+        pointsEarned: outcome.pointsEarned,
+        earlyClear: outcome.earlyClear,
+      });
+
+      const msg = outcome.earlyClear
+        ? `STAGE ${arcadeState.stage} CLEAR! +${outcome.pointsEarned} PTS${outcome.nextBankedSec > 0 ? ` • +${outcome.nextBankedSec}s BANK` : ''}`
+        : `TIME UP — PASSED (${evalRes.totalScore}/${outcome.config.minPassScore})! +${outcome.pointsEarned}`;
+      showDeltaToast(msg);
+      syncArcadeHUD();
+
+      stageTransitionTimer = window.setTimeout(() => {
+        arcadeState.stage += 1;
+        resetBatch(currentPreset + 1, true);
+      }, 1150);
+    } else {
+      // Run Over!
+      isFinished = true;
+      stageTransitioning = false;
+      renderArcadeCard(pantoneCanvas, {
+        totalScore: arcadeState.totalScore,
+        stagesCleared: arcadeState.clearedStages.length,
+        maxCombo: arcadeState.maxCombo,
+        clearedStages: arcadeState.clearedStages,
+      });
+      resultGradeEl.textContent = `S${arcadeState.stage}`;
+      resultTitleEl.textContent = 'ARCADE RUN OVER';
+      resultSubEl.textContent = `TOTAL ${arcadeState.totalScore.toLocaleString()} PTS  •  ${arcadeState.clearedStages.length} STAGES`;
+      btnPlayAgain.textContent = 'NEW RUN';
+      finishModal.classList.remove('hidden');
+    }
+  };
+
   const finishAndEvaluate = () => {
+    if (gameMode === 'arcade') {
+      resolveArcadeStage(false);
+      return;
+    }
     if (isFinished) return;
     isFinished = true;
     statusToastEl.classList.add('hidden');
@@ -194,6 +338,7 @@ async function bootstrap() {
     resultGradeEl.textContent = evalRes.grade;
     resultTitleEl.textContent = deltaE <= 2.2 ? 'PERFECT MATCH!' : deltaE <= 3.5 ? 'GREAT MATCH!' : 'BATCH COMPLETE';
     resultSubEl.textContent = `SCORE ${evalRes.totalScore} / 100  •  ΔE ${deltaE.toFixed(2)}`;
+    btnPlayAgain.textContent = 'NEXT BATCH';
     finishModal.classList.remove('hidden');
   };
 
@@ -302,19 +447,49 @@ async function bootstrap() {
     autoFinishHold = 0;
   };
 
-  btnRestart.addEventListener('click', () => resetBatch(currentPreset, Boolean(customTargetLabel)));
+  btnRestart.addEventListener('click', () => {
+    if (gameMode === 'arcade') {
+      startNewArcadeRun();
+    } else {
+      resetBatch(currentPreset, Boolean(customTargetLabel));
+    }
+  });
   btnNextTarget.addEventListener('click', () => resetBatch(currentPreset + 1, true));
   btnFinish.addEventListener('click', finishAndEvaluate);
-  btnPlayAgain.addEventListener('click', () => resetBatch(currentPreset + 1, true));
+  btnPlayAgain.addEventListener('click', () => {
+    if (gameMode === 'arcade') {
+      startNewArcadeRun();
+    } else {
+      resetBatch(currentPreset + 1, true);
+    }
+  });
+
+  btnModeToggle.addEventListener('click', () => {
+    gameMode = gameMode === 'arcade' ? 'zen' : 'arcade';
+    if (gameMode === 'arcade') {
+      startNewArcadeRun();
+    } else {
+      resetBatch(0, true);
+    }
+  });
+
+  btnCheatToggle.addEventListener('click', () => {
+    cheatEnabled = !cheatEnabled;
+    btnCheatToggle.classList.toggle('active', cheatEnabled);
+    syncCheatUI();
+  });
 
   btnDownloadCard.addEventListener('click', () => {
     const link = document.createElement('a');
-    link.download = `over-milled-${bridge.engine.preset_name(currentPreset).toLowerCase().replace(/\s+/g, '-')}.png`;
+    link.download =
+      gameMode === 'arcade'
+        ? `over-milled-arcade-${arcadeState.totalScore}pts.png`
+        : `over-milled-${bridge.engine.preset_name(currentPreset).toLowerCase().replace(/\s+/g, '-')}.png`;
     link.href = pantoneCanvas.toDataURL('image/png');
     link.click();
   });
 
-  resetBatch(0, true);
+  startNewArcadeRun();
 
   let lastTime = performance.now();
   const loop = (now: number) => {
@@ -322,9 +497,18 @@ async function bootstrap() {
     const dt = Math.min(0.05, (now - lastTime) / 1000);
     lastTime = now;
 
-    if (!isFinished) {
-      elapsedSec += dt;
-      const slowFactor = turboActive ? 2.5 : 1.0;
+    if (!isFinished && !stageTransitioning) {
+      if (hasAddedPigment) {
+        elapsedSec += dt;
+        if (gameMode === 'arcade') {
+          stageRemainingSec = Math.max(0, stageRemainingSec - dt);
+          if (stageRemainingSec <= 0) {
+            resolveArcadeStage(true);
+          }
+        }
+      }
+
+      const slowFactor = turboActive ? 3.5 : 1.75;
       bridge.engine.step(dt, slowFactor);
 
       // Update audio modulation using Rust-computed bank average
@@ -332,7 +516,7 @@ async function bootstrap() {
 
       // 8 Hz strided metrics polling (ΔE00, homogeneity %, peak-marble trigger)
       metricsAccum += dt;
-      if (metricsAccum >= 0.125) {
+      if (metricsAccum >= 0.125 && !stageTransitioning) {
         metricsAccum = 0;
         bridge.engine.refresh_metrics();
         const e = bridge.engine;
@@ -340,13 +524,37 @@ async function bootstrap() {
         const homog = e.homogeneity();
         const contrast = e.surface_contrast();
 
-        metricDeEl.textContent = de.toFixed(1);
-        metricDeEl.style.color = de <= 3.5 ? '#16a34a' : de <= 7.0 ? '#d97706' : '';
-        metricHomogEl.textContent = `${Math.round(homog)}%`;
-        metricTimeEl.textContent = `${Math.floor(elapsedSec)}s`;
+        const stageCfg = getStageConfig(arcadeState.stage);
+        const targetDeGate = gameMode === 'arcade' ? stageCfg.maxDeltaE : 3.5;
+        const targetHomogGate = gameMode === 'arcade' ? stageCfg.minHomog : 90.0;
 
-        // Reveal MIXED confirmation swatch only after silicone is genuinely homogenized (>= 88%)
-        if (hasAddedPigment && homog >= 88.0) {
+        metricDeEl.textContent = de.toFixed(1);
+        metricDeEl.style.color = de <= targetDeGate ? '#16a34a' : de <= 7.0 ? '#d97706' : '';
+        const homogPct = Math.max(0, Math.min(100, Math.round(homog)));
+        metricHomogEl.textContent = `${homogPct}%`;
+        if (mixProgressFillEl) mixProgressFillEl.style.width = `${homogPct}%`;
+
+        if (gameMode === 'arcade') {
+          const remCeil = Math.ceil(stageRemainingSec);
+          metricTimeEl.textContent = `${remCeil}s`;
+          metricTimeEl.classList.toggle('time-danger', remCeil <= 5);
+        } else {
+          metricTimeEl.textContent = `${Math.floor(elapsedSec)}s`;
+          metricTimeEl.classList.remove('time-danger');
+        }
+
+        if (hasAddedPigment) {
+          metricHintEl.textContent = computeColorHint(
+            [e.avg_r(), e.avg_g(), e.avg_b()],
+            [e.target_r(), e.target_g(), e.target_b()],
+            de
+          );
+        } else {
+          metricHintEl.textContent = 'ADD PIGMENT';
+        }
+
+        // Reveal MIXED confirmation swatch only after silicone is genuinely homogenized (>= 85%)
+        if (hasAddedPigment && homog >= 85.0) {
           mixedSwatchEl.style.backgroundColor = `rgb(${e.avg_r()}, ${e.avg_g()}, ${e.avg_b()})`;
           mixedSwatchBoxEl.classList.remove('hidden');
         } else {
@@ -360,12 +568,12 @@ async function bootstrap() {
           millScene.capturePeakMarble();
         }
 
-        // Smart Auto-Finish: ΔE00 <= 3.5 AND Homogeneity >= 90% held for 0.8s
-        if (hasAddedPigment && de <= 3.5 && homog >= 90.0) {
+        // Smart Auto-Finish: stage-scaled ΔE00 & Homogeneity held for 0.35s
+        if (hasAddedPigment && de <= targetDeGate && homog >= targetHomogGate) {
           autoFinishHold += 0.125;
           statusToastEl.textContent = 'TARGET MATCHED! AUTO-FINISHING...';
           statusToastEl.classList.remove('hidden');
-          if (autoFinishHold >= 0.8) {
+          if (autoFinishHold >= 0.35) {
             finishAndEvaluate();
           }
         } else {
@@ -375,7 +583,7 @@ async function bootstrap() {
       }
     }
 
-    millScene.syncAndRender(dt, !isFinished);
+    millScene.syncAndRender(dt, !isFinished && !stageTransitioning);
   };
 
   requestAnimationFrame(loop);

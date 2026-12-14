@@ -98,6 +98,7 @@ impl MillEngine {
 
     pub fn step(&mut self, dt: f32, slow_factor: f32) {
         self.core.step(dt, slow_factor);
+        self.core.sync_colors();
     }
 
     pub fn cut_and_drop_pigment(&mut self, pigment_id: usize, grams: f32) -> f32 {
@@ -110,6 +111,7 @@ impl MillEngine {
 
     pub fn slice_and_fold(&mut self, u0: f32, v0: f32, u1: f32, v1: f32) {
         self.core.slice_and_fold(u0, v0, u1, v1);
+        self.core.sync_colors();
     }
 
     pub fn begin_peel_cut(&mut self, from_left: bool, v_start: f32) {
@@ -122,6 +124,7 @@ impl MillEngine {
 
     pub fn finish_fold_cut(&mut self, u_end: f32, v_end: f32) {
         self.core.finish_fold_cut(u_end, v_end);
+        self.core.sync_colors();
     }
 
     pub fn cancel_peel_cut(&mut self) {
@@ -146,14 +149,17 @@ impl MillEngine {
 
     pub fn feed_roll_90(&mut self) {
         self.core.feed_roll_90();
+        self.core.sync_colors();
     }
 
     pub fn feed_roll_increment(&mut self, frac_delta: f32) {
         self.core.feed_roll_increment(frac_delta);
+        self.core.sync_colors();
     }
 
     pub fn roll_and_refeed(&mut self) {
         self.core.roll_and_refeed();
+        self.core.sync_colors();
     }
 
     pub fn refresh_metrics(&mut self) {
@@ -173,6 +179,10 @@ impl MillEngine {
     }
     pub fn target_b(&self) -> u8 {
         self.core.target_rgb[2]
+    }
+
+    pub fn target_recipe_gram(&self, pid: usize) -> f32 {
+        self.core.target_recipe_grams.get(pid).copied().unwrap_or(0.0)
     }
 
     pub fn avg_r(&self) -> u8 {

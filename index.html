@@ -4,6 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>Over-Milled!</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@700;800&family=Space+Grotesk:wght@600;700;800&display=swap" rel="stylesheet" />
   </head>
   <body>
     <div id="app">
@@ -12,30 +15,67 @@
       <!-- Minimal HUD -->
       <header class="hud-top">
         <div class="hud-left">
-          <div class="brand-badge">
-            <span class="brand-title">OVER-MILLED!</span>
-            <span class="brand-sub" id="preset-name">Mango Sunrise</span>
+          <div class="brand-row">
+            <div class="brand-badge">
+              <span class="brand-title">OVER-MILLED!</span>
+              <span class="brand-sub" id="preset-name">Stage 1 · Warmup</span>
+            </div>
+            <button id="btn-mode-toggle" class="hud-chip-btn active" title="Switch between Arcade and Zen mode">ARCADE</button>
+            <button id="btn-cheat-toggle" class="hud-chip-btn" title="Show target pigment recipe (Test Cheat)">RECIPE</button>
           </div>
+          <div id="arcade-bar" class="arcade-bar">
+            <span class="arc-stat" id="arc-stage">STAGE 1</span>
+            <span class="arc-stat" id="arc-score">0 PTS</span>
+            <span class="arc-combo" id="arc-combo">1.00x</span>
+            <span class="arc-bank hidden" id="arc-bank">+0s BANK</span>
+          </div>
+          <div id="cheat-banner" class="cheat-banner hidden"></div>
           <div id="pigment-log" class="pigment-log"></div>
         </div>
 
         <div class="target-card">
-          <div class="swatches-pair">
-            <div class="swatch-box hidden" id="mixed-swatch-box">
-              <div class="swatch-color" id="mixed-swatch"></div>
-              <span class="swatch-label">MIXED</span>
-            </div>
-            <div class="swatch-box">
-              <div class="swatch-color" id="target-swatch"></div>
-              <span class="swatch-label">TARGET</span>
+          <div class="target-card-head">
+            <span class="target-kicker">TARGET SPEC</span>
+            <div class="target-head-right">
+              <div class="time-pill">
+                <span id="metric-time-label">LEFT</span>
+                <strong id="metric-time">25s</strong>
+              </div>
+              <button id="btn-next-target" class="icon-pill" title="New Random Target">↻</button>
             </div>
           </div>
-          <div class="metrics-col">
-            <div class="metric-row"><span>ΔE</span><strong id="metric-de">--</strong></div>
-            <div class="metric-row"><span>MIX</span><strong id="metric-homog">--%</strong></div>
-            <div class="metric-row"><span>TIME</span><strong id="metric-time">0s</strong></div>
+
+          <div class="target-card-body">
+            <div class="pantone-frame">
+              <div class="swatches-pair">
+                <div class="swatch-box hidden" id="mixed-swatch-box">
+                  <div class="swatch-color" id="mixed-swatch"></div>
+                  <span class="swatch-label">MIXED</span>
+                </div>
+                <div class="swatch-box">
+                  <div class="swatch-color" id="target-swatch"></div>
+                  <span class="swatch-label">TARGET</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="metrics-col">
+              <div class="metric-row metric-de-row">
+                <span>ΔE</span>
+                <strong id="metric-de">--</strong>
+              </div>
+              <div class="mix-gauge-wrap">
+                <div class="metric-row">
+                  <span>MIX</span>
+                  <strong id="metric-homog">--%</strong>
+                </div>
+                <div class="mix-bar-track">
+                  <div class="mix-bar-fill" id="mix-progress-fill"></div>
+                </div>
+              </div>
+              <div class="color-hint" id="metric-hint">ADD PIGMENT</div>
+            </div>
           </div>
-          <button id="btn-next-target" class="icon-pill" title="New Random Target">↻</button>
         </div>
       </header>
 
@@ -46,10 +86,12 @@
 
       <!-- Independent Tactile Game Controls -->
       <footer class="hud-bottom-dock">
-        <button id="btn-restart" class="game-btn secondary">
+        <button id="btn-restart" class="game-btn secondary" title="Reset batch">
           <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
           <span>RESET</span>
         </button>
+
+        <div class="dock-divider" aria-hidden="true"></div>
 
         <div class="tool-actions">
           <button id="btn-roll" class="game-btn tool">
@@ -57,14 +99,18 @@
             <span>ROLL &amp; FEED</span>
           </button>
           <button id="btn-scraper" class="game-btn tool" aria-pressed="false">
+            <span class="led-dot" aria-hidden="true"></span>
             <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4l6 6-4 4-6-6z"/><path d="M10 8l-6 6v4h4l6-6"/></svg>
             <span>SCRAPER FOLD</span>
           </button>
           <button id="btn-turbo" class="game-btn turbo" title="Hold (or Space) for 2.5x milling speed">
             <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
             <span>TURBO</span>
+            <kbd class="kbd-chip">SPACE</kbd>
           </button>
         </div>
+
+        <div class="dock-divider" aria-hidden="true"></div>
 
         <button id="btn-finish" class="game-btn primary">
           <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>

@@ -2,8 +2,8 @@
 
 use crate::color_metrics::{delta_e_2000, srgb_u8_to_lab, Lab};
 use crate::km::{
-    mix_concentrations_to_srgb_u8, mix_srgb_u8_km, random_solvable_target_srgb,
-    target_srgb_for_preset, PIGMENT_COUNT, TARGET_PRESETS,
+    mix_concentrations_to_rgba_u8, random_solvable_target_with_recipe, target_srgb_for_preset,
+    PIGMENT_COUNT, TARGET_PRESETS,
 };
 
 pub const GRID_W: usize = 128; // Axial width u (bounded by roller cheeks)
@@ -25,6 +25,29 @@ fn idx_cell(u: usize, v: usize) -> usize {
     v * GRID_W + u
 }
 
+#[inline]
+fn idx_conc(u: usize, v: usize, z: usize) -> usize {
+    ((z * GRID_H + v) * GRID_W + u) * PIGMENT_COUNT
+}
+
+#[inline]
+fn idx_bank_conc(u: usize, z: usize) -> usize {
+    (u * LAYERS + z) * PIGMENT_COUNT
+}
+
+#[inline]
+fn mix_conc(a: &[f32], b: &[f32], t: f32) -> [f32; PIGMENT_COUNT] {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    [
+        a[0] * inv + b[0] * t,
+        a[1] * inv + b[1] * t,
+        a[2] * inv + b[2] * t,
+        a[3] * inv + b[3] * t,
+        a[4] * inv + b[4] * t,
+    ]
+}
+
 pub struct MetricsSnapshot {
     pub avg_rgb: [u8; 3],
     pub delta_e: f32,
@@ -33,9 +56,12 @@ pub struct MetricsSnapshot {
 }
 
 pub struct MillCore {
-    /// RGBA8 3D voxel grid (LAYERS * GRID_H * GRID_W * 4 = 1,048,576 bytes).
+    /// RGBA8 3D voxel display buffer (LAYERS * GRID_H * GRID_W * 4 = 1,048,576 bytes).
     pub color_grid: Vec<u8>,
-    scratch_grid: Vec<u8>,
+
+    /// Physical 5-pigment concentration field (LAYERS * GRID_H * GRID_W * PIGMENT_COUNT floats).
+    conc_grid: Vec<f32>,
+    scratch_conc: Vec<f32>,
 
     /// 2.5D silicone thickness heightfield (GRID_H * GRID_W floats).
     pub heightfield: Vec<f32>,
@@ -45,18 +71,24 @@ pub struct MillCore {
     pub bank_volume: Vec<f32>,
     scratch_bank_vol: Vec<f32>,
 
-    /// Rolling Bank 8-layer color reservoir (GRID_W * LAYERS * 4 bytes).
+    /// Rolling Bank 8-layer RGBA8 display buffer (GRID_W * LAYERS * 4 bytes).
     pub bank_colors: Vec<u8>,
-    scratch_bank_colors: Vec<u8>,
+
+    /// Rolling Bank 8-layer pigment concentration reservoir (GRID_W * LAYERS * PIGMENT_COUNT floats).
+    bank_conc: Vec<f32>,
+    scratch_bank_conc: Vec<f32>,
 
     /// Dedicated saved roll/cut buffers for peel_into_roll and live edge peeling.
-    rolled_grid: Vec<u8>,
+    rolled_conc: Vec<f32>,
     rolled_height: Vec<f32>,
     rolled_total_mass: f32,
     pending_roll_mass: f32,
     pending_roll_delivered: f32,
     cut_from_left: bool,
     cut_start_v: f32,
+
+    /// Total pigment grams dosed into the current batch (for strict mass conservation).
+    total_pigment_grams: [f32; PIGMENT_COUNT],
 
     /// Fractional circumferential phase per Z-layer for sub-texel smooth advection.
     layer_phase: [f32; LAYERS],
@@ -68,31 +100,37 @@ pub struct MillCore {
     pub target_preset_idx: usize,
     pub target_rgb: [u8; 3],
     pub target_lab: Lab,
+    pub target_recipe_grams: [f32; PIGMENT_COUNT],
     rng_state: u32,
 }
 
 impl MillCore {
     pub fn new(preset_idx: usize) -> Self {
         let voxel_bytes = LAYERS * GRID_H * GRID_W * 4;
+        let voxel_conc = LAYERS * GRID_H * GRID_W * PIGMENT_COUNT;
         let cell_count = GRID_H * GRID_W;
         let bank_bytes = GRID_W * LAYERS * 4;
+        let bank_conc_len = GRID_W * LAYERS * PIGMENT_COUNT;
 
         let mut core = Self {
             color_grid: vec![0u8; voxel_bytes],
-            scratch_grid: vec![0u8; voxel_bytes],
+            conc_grid: vec![0.0f32; voxel_conc],
+            scratch_conc: vec![0.0f32; voxel_conc],
             heightfield: vec![BASE_THICKNESS; cell_count],
             scratch_height: vec![BASE_THICKNESS; cell_count],
             bank_volume: vec![0.32; GRID_W],
             scratch_bank_vol: vec![0.32; GRID_W],
             bank_colors: vec![0u8; bank_bytes],
-            scratch_bank_colors: vec![0u8; bank_bytes],
-            rolled_grid: vec![0u8; voxel_bytes],
+            bank_conc: vec![0.0f32; bank_conc_len],
+            scratch_bank_conc: vec![0.0f32; bank_conc_len],
+            rolled_conc: vec![0.0f32; voxel_conc],
             rolled_height: vec![BASE_THICKNESS; cell_count],
             rolled_total_mass: 0.0,
             pending_roll_mass: 0.0,
             pending_roll_delivered: 0.0,
             cut_from_left: true,
             cut_start_v: 0.5,
+            total_pigment_grams: [0.0; PIGMENT_COUNT],
             layer_phase: [0.0; LAYERS],
             step_parity: 0,
             roll_col_thick: vec![0.0; GRID_W],
@@ -102,6 +140,7 @@ impl MillCore {
             target_preset_idx: preset_idx % TARGET_PRESETS.len(),
             target_rgb: [255, 159, 28],
             target_lab: srgb_u8_to_lab([255, 159, 28]),
+            target_recipe_grams: [0.0; PIGMENT_COUNT],
             rng_state: 0x1357_2468,
         };
         core.reset(preset_idx);
@@ -112,21 +151,16 @@ impl MillCore {
         self.target_preset_idx = preset_idx % TARGET_PRESETS.len();
         self.target_rgb = target_srgb_for_preset(self.target_preset_idx);
         self.target_lab = srgb_u8_to_lab(self.target_rgb);
+        let preset_grams = TARGET_PRESETS[self.target_preset_idx].recipe_grams;
+        for i in 0..PIGMENT_COUNT {
+            // Convert 200g-base preset recipe into ~85g-base mill drop grams
+            self.target_recipe_grams[i] = (preset_grams[i] * (85.0 / 200.0)).round();
+        }
 
-        // Translucent milky raw silicone base color
-        let base_rgb = mix_concentrations_to_srgb_u8(&[0.0; PIGMENT_COUNT], 1.0);
-        for px in self.color_grid.chunks_exact_mut(4) {
-            px[0] = base_rgb[0];
-            px[1] = base_rgb[1];
-            px[2] = base_rgb[2];
-            px[3] = 72; // Translucent milky jelly look
-        }
-        for px in self.bank_colors.chunks_exact_mut(4) {
-            px[0] = base_rgb[0];
-            px[1] = base_rgb[1];
-            px[2] = base_rgb[2];
-            px[3] = 72;
-        }
+        self.conc_grid.fill(0.0);
+        self.bank_conc.fill(0.0);
+        self.total_pigment_grams = [0.0; PIGMENT_COUNT];
+        self.sync_colors();
         self.heightfield.fill(BASE_THICKNESS);
         self.bank_volume.fill(0.32);
         self.layer_phase = [0.0; LAYERS];
@@ -136,8 +170,10 @@ impl MillCore {
     }
 
     pub fn randomize_target(&mut self, seed: u32) {
-        self.target_rgb = random_solvable_target_srgb(seed ^ self.rng_state);
+        let (rgb, grams) = random_solvable_target_with_recipe(seed ^ self.rng_state);
+        self.target_rgb = rgb;
         self.target_lab = srgb_u8_to_lab(self.target_rgb);
+        self.target_recipe_grams = grams;
     }
 
     #[inline]
@@ -148,6 +184,86 @@ impl MillCore {
         x ^= x << 5;
         self.rng_state = x;
         (x as f32) / (u32::MAX as f32)
+    }
+
+    /// Synchronize RGBA8 display buffers (`color_grid`, `bank_colors`) from physical concentrations.
+    pub fn sync_colors(&mut self) {
+        let total_voxels = LAYERS * GRID_H * GRID_W;
+        for i in 0..total_voxels {
+            let c_off = i * PIGMENT_COUNT;
+            let conc: [f32; PIGMENT_COUNT] = [
+                self.conc_grid[c_off],
+                self.conc_grid[c_off + 1],
+                self.conc_grid[c_off + 2],
+                self.conc_grid[c_off + 3],
+                self.conc_grid[c_off + 4],
+            ];
+            let rgba = mix_concentrations_to_rgba_u8(&conc, 1.0);
+            let px_off = i * 4;
+            self.color_grid[px_off..px_off + 4].copy_from_slice(&rgba);
+        }
+
+        let bank_slots = GRID_W * LAYERS;
+        for i in 0..bank_slots {
+            let c_off = i * PIGMENT_COUNT;
+            let conc: [f32; PIGMENT_COUNT] = [
+                self.bank_conc[c_off],
+                self.bank_conc[c_off + 1],
+                self.bank_conc[c_off + 2],
+                self.bank_conc[c_off + 3],
+                self.bank_conc[c_off + 4],
+            ];
+            let rgba = mix_concentrations_to_rgba_u8(&conc, 1.0);
+            let px_off = i * 4;
+            self.bank_colors[px_off..px_off + 4].copy_from_slice(&rgba);
+        }
+    }
+
+    /// Enforce strict pigment mass conservation across active silicone columns so that
+    /// advection, bank exchange, folds, and 90-degree re-feeds never drift total pigment mass.
+    fn enforce_mass_conservation(&mut self) {
+        let mut sums = [0.0f64; PIGMENT_COUNT];
+        let mut active_voxels = 0usize;
+
+        for v in 0..GRID_H {
+            for u in 0..GRID_W {
+                if self.heightfield[idx_cell(u, v)] < 0.15 {
+                    continue;
+                }
+                active_voxels += LAYERS;
+                for z in 0..LAYERS {
+                    let ci = idx_conc(u, v, z);
+                    for p in 0..PIGMENT_COUNT {
+                        sums[p] += self.conc_grid[ci + p] as f64;
+                    }
+                }
+            }
+        }
+
+        if active_voxels < 64 {
+            return;
+        }
+
+        let denom = active_voxels as f64;
+        for p in 0..PIGMENT_COUNT {
+            let expected_mean = (self.total_pigment_grams[p] / 85.0) as f64;
+            if expected_mean <= 1e-6 {
+                continue;
+            }
+            let actual_mean = sums[p] / denom;
+            if actual_mean <= 1e-7 {
+                continue;
+            }
+            let scale = (expected_mean / actual_mean).clamp(0.5, 2.0) as f32;
+            if (scale - 1.0).abs() > 1e-4 {
+                for slot in self.conc_grid.chunks_exact_mut(PIGMENT_COUNT) {
+                    slot[p] *= scale;
+                }
+                for slot in self.bank_conc.chunks_exact_mut(PIGMENT_COUNT) {
+                    slot[p] *= scale;
+                }
+            }
+        }
     }
 
     /// Total conserved silicone + pigment volume across heightfield and Rolling Bank.
@@ -161,15 +277,8 @@ impl MillCore {
     /// Returns the normalized lateral u position [0..1] for visual block drop alignment.
     pub fn cut_and_drop_pigment(&mut self, pigment_id: usize, grams: f32) -> f32 {
         let pid = pigment_id.min(PIGMENT_COUNT - 1);
-        // Ultra-concentrated masterbatch pigment colors for vivid tinting impact
-        let pig_rgb: [u8; 3] = match pid {
-            0 => [0, 145, 235],   // Deep Cyan
-            1 => [225, 0, 115],   // Deep Magenta
-            2 => [255, 205, 0],   // Rich Yellow
-            3 => [18, 18, 22],    // Carbon Black
-            _ => [252, 253, 255], // Titanium White
-        };
-        let pig_rgba = [pig_rgb[0], pig_rgb[1], pig_rgb[2], 252];
+        let grams = grams.max(0.0);
+        self.total_pigment_grams[pid] += grams;
 
         // Randomize lateral drop position away from extreme cheeks
         let u_norm = 0.20 + 0.60 * self.next_rand();
@@ -177,46 +286,92 @@ impl MillCore {
         // Top-back of front roller (just before entering the nip at v=116..138)
         let v_center = 90isize;
 
-        // Compact solid lump at drop point scaled proportionally to sliced grams (3g .. 29g)
-        let scale = (grams / 10.0).clamp(0.28, 3.0);
+        // Compact solid lump on heightfield, with wider masterbatch dispersion across all 8 layers
+        let scale = (grams / 10.0).clamp(0.28, 4.0);
         let radius_u = (3.5 + 4.8 * scale.sqrt()) as isize;
         let radius_v = (4.5 + 5.5 * scale.sqrt()) as isize;
         let bump_height = (0.85 * scale).clamp(0.28, 2.2);
 
-        for dv in -radius_v..=radius_v {
-            for du in -radius_u..=radius_u {
+        let color_ru = ((radius_u as f32) * 2.0).round() as isize;
+        let color_rv = ((radius_v as f32) * 2.4).round() as isize;
+
+        let mut weight_sum = 0.0f64;
+        for dv in -color_rv..=color_rv {
+            for du in -color_ru..=color_ru {
                 let u = u_center + du;
                 if u < 0 || u >= GRID_W as isize {
                     continue;
                 }
-                let dist2 = (du as f32 / radius_u as f32).powi(2)
-                    + (dv as f32 / radius_v as f32).powi(2);
-                if dist2 > 1.0 {
+                let c_dist2 = (du as f32 / color_ru as f32).powi(2)
+                    + (dv as f32 / color_rv as f32).powi(2);
+                if c_dist2 > 1.0 {
                     continue;
                 }
-                let v = ((v_center + dv).rem_euclid(GRID_H as isize)) as usize;
-                let uu = u as usize;
-                let weight = (1.0 - dist2).clamp(0.0, 1.0);
-
-                // Solid lump sits visibly on top of the silicone sheet
-                self.heightfield[idx_cell(uu, v)] += bump_height * weight;
-
-                // Paint the lump itself with pure saturated pigment (outer layers)
-                for z in 3..LAYERS {
-                    let layer_w = if z >= 5 { 0.99 } else { 0.82 } * weight;
-                    let idx = idx_voxel(uu, v, z);
-                    let cur = [
-                        self.color_grid[idx],
-                        self.color_grid[idx + 1],
-                        self.color_grid[idx + 2],
-                        self.color_grid[idx + 3],
-                    ];
-                    let mixed = mix_srgb_u8_km(cur, pig_rgba, layer_w);
-                    self.color_grid[idx..idx + 4].copy_from_slice(&mixed);
+                let c_weight = (1.0 - c_dist2 * 0.65).clamp(0.0, 1.0);
+                for z in 0..LAYERS {
+                    let layer_w = if z >= 3 { 1.0 } else { 0.85 } * c_weight;
+                    weight_sum += layer_w as f64;
                 }
             }
         }
 
+        let total_conc_units = (grams as f64 / 85.0) * ((GRID_W * GRID_H * LAYERS) as f64);
+        let unit_per_weight = if weight_sum > 1e-6 {
+            (total_conc_units / weight_sum) as f32
+        } else {
+            0.0
+        };
+
+        for dv in -color_rv..=color_rv {
+            for du in -color_ru..=color_ru {
+                let u = u_center + du;
+                if u < 0 || u >= GRID_W as isize {
+                    continue;
+                }
+                let c_dist2 = (du as f32 / color_ru as f32).powi(2)
+                    + (dv as f32 / color_rv as f32).powi(2);
+                if c_dist2 > 1.0 {
+                    continue;
+                }
+                let v = ((v_center + dv).rem_euclid(GRID_H as isize)) as usize;
+                let uu = u as usize;
+
+                // Physical clay lump height stays compact
+                let h_dist2 = (du as f32 / radius_u as f32).powi(2)
+                    + (dv as f32 / radius_v as f32).powi(2);
+                if h_dist2 <= 1.0 {
+                    let h_weight = (1.0 - h_dist2).clamp(0.0, 1.0);
+                    self.heightfield[idx_cell(uu, v)] += bump_height * h_weight;
+                }
+
+                // Add pigment mass conservatively (never overwrite existing pigments)
+                let c_weight = (1.0 - c_dist2 * 0.65).clamp(0.0, 1.0);
+                for z in 0..LAYERS {
+                    let layer_w = if z >= 3 { 1.0 } else { 0.85 } * c_weight;
+                    let ci = idx_conc(uu, v, z);
+                    self.conc_grid[ci + pid] += unit_per_weight * layer_w;
+                }
+            }
+        }
+
+        // Seed Rolling Bank under the drop zone proportionally so early swirls appear immediately
+        let bank_add = (grams / 85.0).clamp(0.01, 0.75);
+        for du in -color_ru..=color_ru {
+            let u = u_center + du;
+            if u < 0 || u >= GRID_W as isize {
+                continue;
+            }
+            let dist = (du as f32 / color_ru as f32).abs();
+            let w = (1.0 - dist * dist).clamp(0.0, 1.0) * bank_add;
+            let uu = u as usize;
+            for z in 0..LAYERS {
+                let bi = idx_bank_conc(uu, z);
+                self.bank_conc[bi + pid] += w;
+            }
+        }
+
+        self.enforce_mass_conservation();
+        self.sync_colors();
         u_norm
     }
 
@@ -224,14 +379,6 @@ impl MillCore {
     /// Returns true if silicone was present at the smear location.
     pub fn smear_pigment(&mut self, pigment_id: usize, u_norm: f32, v_norm: f32, amount: f32) -> bool {
         let pid = pigment_id.min(PIGMENT_COUNT - 1);
-        let pig_rgb: [u8; 3] = match pid {
-            0 => [0, 145, 235],
-            1 => [225, 0, 115],
-            2 => [255, 205, 0],
-            3 => [18, 18, 22],
-            _ => [252, 253, 255],
-        };
-        let pig_rgba = [pig_rgb[0], pig_rgb[1], pig_rgb[2], 252];
 
         let u_center = (u_norm.clamp(0.0, 1.0) * (GRID_W as f32 - 1.0)).round() as isize;
         let v_center = (v_norm.clamp(0.0, 1.0) * (GRID_H as f32 - 1.0)).round() as isize;
@@ -247,6 +394,40 @@ impl MillCore {
         let radius_u = 5isize;
         let radius_v = 7isize;
         let strength = amount.clamp(0.05, 1.0);
+        let grams = strength * 1.5;
+        self.total_pigment_grams[pid] += grams;
+
+        let mut weight_sum = 0.0f64;
+        for dv in -radius_v..=radius_v {
+            for du in -radius_u..=radius_u {
+                let u = u_center + du;
+                if u < 0 || u >= GRID_W as isize {
+                    continue;
+                }
+                let dist2 = (du as f32 / radius_u as f32).powi(2)
+                    + (dv as f32 / radius_v as f32).powi(2);
+                if dist2 > 1.0 {
+                    continue;
+                }
+                let v = (v_center + dv).rem_euclid(GRID_H as isize) as usize;
+                let uu = u as usize;
+                if self.heightfield[idx_cell(uu, v)] < 0.15 {
+                    continue;
+                }
+                let w = (1.0 - dist2) * strength;
+                for z in 4..LAYERS {
+                    let layer_w = (if z >= 6 { 1.0 } else { 0.7 }) * w;
+                    weight_sum += layer_w as f64;
+                }
+            }
+        }
+
+        let total_conc_units = (grams as f64 / 85.0) * ((GRID_W * GRID_H * LAYERS) as f64);
+        let unit_per_weight = if weight_sum > 1e-6 {
+            (total_conc_units / weight_sum) as f32
+        } else {
+            0.0
+        };
 
         for dv in -radius_v..=radius_v {
             for du in -radius_u..=radius_u {
@@ -269,19 +450,14 @@ impl MillCore {
                 self.heightfield[ci] += 0.045 * w;
 
                 for z in 4..LAYERS {
-                    let layer_w = (if z >= 6 { 0.92 } else { 0.65 }) * w;
-                    let idx = idx_voxel(uu, v, z);
-                    let cur = [
-                        self.color_grid[idx],
-                        self.color_grid[idx + 1],
-                        self.color_grid[idx + 2],
-                        self.color_grid[idx + 3],
-                    ];
-                    let mixed = mix_srgb_u8_km(cur, pig_rgba, layer_w);
-                    self.color_grid[idx..idx + 4].copy_from_slice(&mixed);
+                    let layer_w = (if z >= 6 { 1.0 } else { 0.7 }) * w;
+                    let idx = idx_conc(uu, v, z);
+                    self.conc_grid[idx + pid] += unit_per_weight * layer_w;
                 }
             }
         }
+        self.enforce_mass_conservation();
+        self.sync_colors();
         true
     }
 
@@ -305,24 +481,24 @@ impl MillCore {
             shifts[z] = s;
         }
 
-        // Advect color_grid along periodic v
+        // Advect conc_grid along periodic v
         for z in 0..LAYERS {
             let shift = shifts[z] % GRID_H;
             if shift == 0 {
-                let start = z * GRID_H * GRID_W * 4;
-                let end = start + GRID_H * GRID_W * 4;
-                self.scratch_grid[start..end].copy_from_slice(&self.color_grid[start..end]);
+                let start = z * GRID_H * GRID_W * PIGMENT_COUNT;
+                let end = start + GRID_H * GRID_W * PIGMENT_COUNT;
+                self.scratch_conc[start..end].copy_from_slice(&self.conc_grid[start..end]);
                 continue;
             }
             for v in 0..GRID_H {
                 let src_v = (v + GRID_H - shift) % GRID_H;
-                let dst_off = ((z * GRID_H + v) * GRID_W) * 4;
-                let src_off = ((z * GRID_H + src_v) * GRID_W) * 4;
-                self.scratch_grid[dst_off..dst_off + GRID_W * 4]
-                    .copy_from_slice(&self.color_grid[src_off..src_off + GRID_W * 4]);
+                let dst_off = ((z * GRID_H + v) * GRID_W) * PIGMENT_COUNT;
+                let src_off = ((z * GRID_H + src_v) * GRID_W) * PIGMENT_COUNT;
+                self.scratch_conc[dst_off..dst_off + GRID_W * PIGMENT_COUNT]
+                    .copy_from_slice(&self.conc_grid[src_off..src_off + GRID_W * PIGMENT_COUNT]);
             }
         }
-        std::mem::swap(&mut self.color_grid, &mut self.scratch_grid);
+        std::mem::swap(&mut self.conc_grid, &mut self.scratch_conc);
 
         // Advect heightfield at Layer 0 base speed
         let h_shift = shifts[0] % GRID_H;
@@ -351,22 +527,21 @@ impl MillCore {
                     self.bank_volume[u] += excess / (NIP_WIDTH as f32);
 
                     // Outer layer pigment transfers into Rolling Bank
-                    let top_idx = idx_voxel(u, v, LAYERS - 1);
-                    let top_px = [
-                        self.color_grid[top_idx],
-                        self.color_grid[top_idx + 1],
-                        self.color_grid[top_idx + 2],
-                        self.color_grid[top_idx + 3],
+                    let top_idx = idx_conc(u, v, LAYERS - 1);
+                    let top_c = [
+                        self.conc_grid[top_idx],
+                        self.conc_grid[top_idx + 1],
+                        self.conc_grid[top_idx + 2],
+                        self.conc_grid[top_idx + 3],
+                        self.conc_grid[top_idx + 4],
                     ];
-                    let bi = (u * LAYERS + (LAYERS - 1)) * 4;
-                    let b_px = [
-                        self.bank_colors[bi],
-                        self.bank_colors[bi + 1],
-                        self.bank_colors[bi + 2],
-                        self.bank_colors[bi + 3],
-                    ];
-                    let mixed = mix_srgb_u8_km(b_px, top_px, 0.52);
-                    self.bank_colors[bi..bi + 4].copy_from_slice(&mixed);
+                    let bi = idx_bank_conc(u, LAYERS - 1);
+                    let mixed = mix_conc(
+                        &self.bank_conc[bi..bi + PIGMENT_COUNT],
+                        &top_c,
+                        0.52,
+                    );
+                    self.bank_conc[bi..bi + PIGMENT_COUNT].copy_from_slice(&mixed);
                 } else if v < NIP_START + 5 && h < NIP_GAP && self.bank_volume[u] > 0.0005 {
                     // Rolling Bank meters compound at the nip entrance (prevents stepped shelf at NIP_END)
                     let bank_fill = (self.bank_volume[u] / 0.18).clamp(0.0, 1.0);
@@ -383,22 +558,14 @@ impl MillCore {
                         self.bank_volume[u] = (self.bank_volume[u] - needed / (NIP_WIDTH as f32)).max(0.0);
 
                         for z in 0..LAYERS {
-                            let vi = idx_voxel(u, v, z);
-                            let bi = (u * LAYERS + z) * 4;
-                            let v_px = [
-                                self.color_grid[vi],
-                                self.color_grid[vi + 1],
-                                self.color_grid[vi + 2],
-                                self.color_grid[vi + 3],
-                            ];
-                            let b_px = [
-                                self.bank_colors[bi],
-                                self.bank_colors[bi + 1],
-                                self.bank_colors[bi + 2],
-                                self.bank_colors[bi + 3],
-                            ];
-                            let refilled = mix_srgb_u8_km(v_px, b_px, fill_ratio);
-                            self.color_grid[vi..vi + 4].copy_from_slice(&refilled);
+                            let vi = idx_conc(u, v, z);
+                            let bi = idx_bank_conc(u, z);
+                            let refilled = mix_conc(
+                                &self.conc_grid[vi..vi + PIGMENT_COUNT],
+                                &self.bank_conc[bi..bi + PIGMENT_COUNT],
+                                fill_ratio,
+                            );
+                            self.conc_grid[vi..vi + PIGMENT_COUNT].copy_from_slice(&refilled);
                         }
                     }
                 }
@@ -407,80 +574,80 @@ impl MillCore {
                 if v < NIP_START + 14 && self.bank_volume[u] > 0.01 {
                     let exchange_w = (mix_rate * 2.5).clamp(0.08, 0.65);
                     for z in 0..LAYERS {
-                        let sheet_z = z;
-                        let vi = idx_voxel(u, v, sheet_z);
-                        let bi = (u * LAYERS + z) * 4;
-                        let v_px = [
-                            self.color_grid[vi],
-                            self.color_grid[vi + 1],
-                            self.color_grid[vi + 2],
-                            self.color_grid[vi + 3],
+                        let vi = idx_conc(u, v, z);
+                        let bi = idx_bank_conc(u, z);
+                        let v_c = [
+                            self.conc_grid[vi],
+                            self.conc_grid[vi + 1],
+                            self.conc_grid[vi + 2],
+                            self.conc_grid[vi + 3],
+                            self.conc_grid[vi + 4],
                         ];
-                        let b_px = [
-                            self.bank_colors[bi],
-                            self.bank_colors[bi + 1],
-                            self.bank_colors[bi + 2],
-                            self.bank_colors[bi + 3],
+                        let b_c = [
+                            self.bank_conc[bi],
+                            self.bank_conc[bi + 1],
+                            self.bank_conc[bi + 2],
+                            self.bank_conc[bi + 3],
+                            self.bank_conc[bi + 4],
                         ];
-                        let new_v = mix_srgb_u8_km(v_px, b_px, exchange_w * 0.78);
-                        let new_b = mix_srgb_u8_km(b_px, v_px, exchange_w);
-                        self.color_grid[vi..vi + 4].copy_from_slice(&new_v);
-                        self.bank_colors[bi..bi + 4].copy_from_slice(&new_b);
+                        let new_v = mix_conc(&v_c, &b_c, exchange_w * 0.78);
+                        let new_b = mix_conc(&b_c, &v_c, exchange_w);
+                        self.conc_grid[vi..vi + PIGMENT_COUNT].copy_from_slice(&new_v);
+                        self.bank_conc[bi..bi + PIGMENT_COUNT].copy_from_slice(&new_b);
                     }
                 }
 
-                // Vertical Kubelka-Munk diffusion across adjacent Z-layers inside nip (checkerboard parity halves KM calls)
+                // Vertical concentration diffusion across adjacent Z-layers inside nip
                 if (u + v + self.step_parity) % 2 == 0 {
                     let z_w = (mix_rate * 1.45).min(0.55);
                     for z in 0..(LAYERS - 1) {
-                        let i0 = idx_voxel(u, v, z);
-                        let i1 = idx_voxel(u, v, z + 1);
+                        let i0 = idx_conc(u, v, z);
+                        let i1 = idx_conc(u, v, z + 1);
                         let p0 = [
-                            self.color_grid[i0],
-                            self.color_grid[i0 + 1],
-                            self.color_grid[i0 + 2],
-                            self.color_grid[i0 + 3],
+                            self.conc_grid[i0],
+                            self.conc_grid[i0 + 1],
+                            self.conc_grid[i0 + 2],
+                            self.conc_grid[i0 + 3],
+                            self.conc_grid[i0 + 4],
                         ];
                         let p1 = [
-                            self.color_grid[i1],
-                            self.color_grid[i1 + 1],
-                            self.color_grid[i1 + 2],
-                            self.color_grid[i1 + 3],
+                            self.conc_grid[i1],
+                            self.conc_grid[i1 + 1],
+                            self.conc_grid[i1 + 2],
+                            self.conc_grid[i1 + 3],
+                            self.conc_grid[i1 + 4],
                         ];
-                        let m0 = mix_srgb_u8_km(p0, p1, z_w);
-                        let m1 = mix_srgb_u8_km(p1, p0, z_w);
-                        self.color_grid[i0..i0 + 4].copy_from_slice(&m0);
-                        self.color_grid[i1..i1 + 4].copy_from_slice(&m1);
+                        let m0 = mix_conc(&p0, &p1, z_w);
+                        let m1 = mix_conc(&p1, &p0, z_w);
+                        self.conc_grid[i0..i0 + PIGMENT_COUNT].copy_from_slice(&m0);
+                        self.conc_grid[i1..i1 + PIGMENT_COUNT].copy_from_slice(&m1);
                     }
                 }
 
                 // Lateral (axial u) squeeze spreading inside the high-pressure nip
                 if u > 0 && u < GRID_W - 1 && (u + v + self.step_parity) % 2 == 0 {
-                    for z in 2..LAYERS {
-                        let ic = idx_voxel(u, v, z);
-                        let il = idx_voxel(u - 1, v, z);
-                        let ir = idx_voxel(u + 1, v, z);
-                        let pc = [
-                            self.color_grid[ic],
-                            self.color_grid[ic + 1],
-                            self.color_grid[ic + 2],
-                            self.color_grid[ic + 3],
-                        ];
-                        let pl = [
-                            self.color_grid[il],
-                            self.color_grid[il + 1],
-                            self.color_grid[il + 2],
-                            self.color_grid[il + 3],
-                        ];
-                        let pr = [
-                            self.color_grid[ir],
-                            self.color_grid[ir + 1],
-                            self.color_grid[ir + 2],
-                            self.color_grid[ir + 3],
-                        ];
-                        let lat = mix_srgb_u8_km(pl, pr, 0.5);
-                        let blended = mix_srgb_u8_km(pc, lat, (mix_rate * 0.75).min(0.50));
-                        self.color_grid[ic..ic + 4].copy_from_slice(&blended);
+                    let hl = self.heightfield[idx_cell(u - 1, v)];
+                    let hr = self.heightfield[idx_cell(u + 1, v)];
+                    if self.heightfield[ci] > 0.08 && hl > 0.08 && hr > 0.08 {
+                        for z in 2..LAYERS {
+                            let ic = idx_conc(u, v, z);
+                            let il = idx_conc(u - 1, v, z);
+                            let ir = idx_conc(u + 1, v, z);
+                            let pc = [
+                                self.conc_grid[ic],
+                                self.conc_grid[ic + 1],
+                                self.conc_grid[ic + 2],
+                                self.conc_grid[ic + 3],
+                                self.conc_grid[ic + 4],
+                            ];
+                            let lat = mix_conc(
+                                &self.conc_grid[il..il + PIGMENT_COUNT],
+                                &self.conc_grid[ir..ir + PIGMENT_COUNT],
+                                0.5,
+                            );
+                            let blended = mix_conc(&pc, &lat, (mix_rate * 0.75).min(0.50));
+                            self.conc_grid[ic..ic + PIGMENT_COUNT].copy_from_slice(&blended);
+                        }
                     }
                 }
             }
@@ -488,7 +655,7 @@ impl MillCore {
 
         // 3. Rolling Bank internal rotation & pressure-dependent lateral squeeze
         // Higher piled volume creates higher hydraulic pressure -> faster outward spreading!
-        self.scratch_bank_colors.copy_from_slice(&self.bank_colors);
+        self.scratch_bank_conc.copy_from_slice(&self.bank_conc);
 
         for _pass in 0..3 {
             self.scratch_bank_vol.copy_from_slice(&self.bank_volume);
@@ -506,52 +673,44 @@ impl MillCore {
                 self.bank_volume[u] -= flux;
                 self.bank_volume[u + 1] += flux;
 
-                // Carry color along with the outward volume flow
+                // Carry pigment concentration along with the outward volume flow
                 if flux > 0.002 && vb < va {
-                    let ratio = (flux / (vb + flux).max(1e-4)).clamp(0.0, 0.65);
+                    let ratio = if vb < 0.015 {
+                        1.0
+                    } else {
+                        (flux / (vb + flux).max(1e-4)).clamp(0.0, 1.0)
+                    };
                     for z in 0..LAYERS {
-                        let ia = (u * LAYERS + z) * 4;
-                        let ib = ((u + 1) * LAYERS + z) * 4;
-                        let ca = [
-                            self.bank_colors[ia],
-                            self.bank_colors[ia + 1],
-                            self.bank_colors[ia + 2],
-                            self.bank_colors[ia + 3],
-                        ];
-                        let cb = [
-                            self.bank_colors[ib],
-                            self.bank_colors[ib + 1],
-                            self.bank_colors[ib + 2],
-                            self.bank_colors[ib + 3],
-                        ];
-                        let m = mix_srgb_u8_km(cb, ca, ratio);
-                        self.bank_colors[ib..ib + 4].copy_from_slice(&m);
+                        let ia = idx_bank_conc(u, z);
+                        let ib = idx_bank_conc(u + 1, z);
+                        let m = mix_conc(
+                            &self.bank_conc[ib..ib + PIGMENT_COUNT],
+                            &self.bank_conc[ia..ia + PIGMENT_COUNT],
+                            ratio,
+                        );
+                        self.bank_conc[ib..ib + PIGMENT_COUNT].copy_from_slice(&m);
                     }
                 } else if flux < -0.002 && va < vb {
                     let influx = -flux;
-                    let ratio = (influx / (va + influx).max(1e-4)).clamp(0.0, 0.65);
+                    let ratio = if va < 0.015 {
+                        1.0
+                    } else {
+                        (influx / (va + influx).max(1e-4)).clamp(0.0, 1.0)
+                    };
                     for z in 0..LAYERS {
-                        let ia = (u * LAYERS + z) * 4;
-                        let ib = ((u + 1) * LAYERS + z) * 4;
-                        let ca = [
-                            self.bank_colors[ia],
-                            self.bank_colors[ia + 1],
-                            self.bank_colors[ia + 2],
-                            self.bank_colors[ia + 3],
-                        ];
-                        let cb = [
-                            self.bank_colors[ib],
-                            self.bank_colors[ib + 1],
-                            self.bank_colors[ib + 2],
-                            self.bank_colors[ib + 3],
-                        ];
-                        let m = mix_srgb_u8_km(ca, cb, ratio);
-                        self.bank_colors[ia..ia + 4].copy_from_slice(&m);
+                        let ia = idx_bank_conc(u, z);
+                        let ib = idx_bank_conc(u + 1, z);
+                        let m = mix_conc(
+                            &self.bank_conc[ia..ia + PIGMENT_COUNT],
+                            &self.bank_conc[ib..ib + PIGMENT_COUNT],
+                            ratio,
+                        );
+                        self.bank_conc[ia..ia + PIGMENT_COUNT].copy_from_slice(&m);
                     }
                 }
             }
         }
-        self.scratch_bank_colors.copy_from_slice(&self.bank_colors);
+        self.scratch_bank_conc.copy_from_slice(&self.bank_conc);
 
         for u in 0..GRID_W {
             let u_prev = u.saturating_sub(1);
@@ -561,59 +720,31 @@ impl MillCore {
 
             for z in 0..LAYERS {
                 let z_next = (z + 1) % LAYERS;
-                let bi_cur = (u * LAYERS + z) * 4;
-                let bi_rot = (u * LAYERS + z_next) * 4;
-                let bi_l = (u_prev * LAYERS + z) * 4;
-                let bi_r = (u_next * LAYERS + z) * 4;
-                let bi_l3 = (u_l3 * LAYERS + z) * 4;
-                let bi_r3 = (u_r3 * LAYERS + z) * 4;
+                let bi_cur = idx_bank_conc(u, z);
+                let bi_rot = idx_bank_conc(u, z_next);
+                let bi_l = idx_bank_conc(u_prev, z);
+                let bi_r = idx_bank_conc(u_next, z);
+                let bi_l3 = idx_bank_conc(u_l3, z);
+                let bi_r3 = idx_bank_conc(u_r3, z);
 
-                let c_cur = [
-                    self.scratch_bank_colors[bi_cur],
-                    self.scratch_bank_colors[bi_cur + 1],
-                    self.scratch_bank_colors[bi_cur + 2],
-                    self.scratch_bank_colors[bi_cur + 3],
-                ];
-                let c_rot = [
-                    self.scratch_bank_colors[bi_rot],
-                    self.scratch_bank_colors[bi_rot + 1],
-                    self.scratch_bank_colors[bi_rot + 2],
-                    self.scratch_bank_colors[bi_rot + 3],
-                ];
-                let c_lat = mix_srgb_u8_km(
-                    [
-                        self.scratch_bank_colors[bi_l],
-                        self.scratch_bank_colors[bi_l + 1],
-                        self.scratch_bank_colors[bi_l + 2],
-                        self.scratch_bank_colors[bi_l + 3],
-                    ],
-                    [
-                        self.scratch_bank_colors[bi_r],
-                        self.scratch_bank_colors[bi_r + 1],
-                        self.scratch_bank_colors[bi_r + 2],
-                        self.scratch_bank_colors[bi_r + 3],
-                    ],
+                let c_lat = mix_conc(
+                    &self.scratch_bank_conc[bi_l..bi_l + PIGMENT_COUNT],
+                    &self.scratch_bank_conc[bi_r..bi_r + PIGMENT_COUNT],
                     0.5,
                 );
-                let c_lat_wide = mix_srgb_u8_km(
-                    [
-                        self.scratch_bank_colors[bi_l3],
-                        self.scratch_bank_colors[bi_l3 + 1],
-                        self.scratch_bank_colors[bi_l3 + 2],
-                        self.scratch_bank_colors[bi_l3 + 3],
-                    ],
-                    [
-                        self.scratch_bank_colors[bi_r3],
-                        self.scratch_bank_colors[bi_r3 + 1],
-                        self.scratch_bank_colors[bi_r3 + 2],
-                        self.scratch_bank_colors[bi_r3 + 3],
-                    ],
+                let c_lat_wide = mix_conc(
+                    &self.scratch_bank_conc[bi_l3..bi_l3 + PIGMENT_COUNT],
+                    &self.scratch_bank_conc[bi_r3..bi_r3 + PIGMENT_COUNT],
                     0.5,
                 );
-                let c_lat_mix = mix_srgb_u8_km(c_lat, c_lat_wide, 0.35);
-                let step1 = mix_srgb_u8_km(c_cur, c_rot, (mix_rate * 0.32).min(0.35));
-                let step2 = mix_srgb_u8_km(step1, c_lat_mix, 0.12);
-                self.bank_colors[bi_cur..bi_cur + 4].copy_from_slice(&step2);
+                let c_lat_mix = mix_conc(&c_lat, &c_lat_wide, 0.35);
+                let step1 = mix_conc(
+                    &self.scratch_bank_conc[bi_cur..bi_cur + PIGMENT_COUNT],
+                    &self.scratch_bank_conc[bi_rot..bi_rot + PIGMENT_COUNT],
+                    (mix_rate * 0.32).min(0.35),
+                );
+                let step2 = mix_conc(&step1, &c_lat_mix, 0.12);
+                self.bank_conc[bi_cur..bi_cur + PIGMENT_COUNT].copy_from_slice(&step2);
             }
         }
 
@@ -638,11 +769,13 @@ impl MillCore {
                 self.heightfield[cn] += flux;
             }
         }
+
+        self.enforce_mass_conservation();
     }
 
     /// Begin peeling a flap from the left or right roller edge (real-time bare steel exposure).
     pub fn begin_peel_cut(&mut self, from_left: bool, v_start: f32) {
-        self.rolled_grid.copy_from_slice(&self.color_grid);
+        self.rolled_conc.copy_from_slice(&self.conc_grid);
         self.rolled_height.copy_from_slice(&self.heightfield);
         self.cut_from_left = from_left;
         self.cut_start_v = v_start.clamp(0.0, 1.0);
@@ -698,7 +831,7 @@ impl MillCore {
 
     /// Finish the peel cut on release: restore saved sheet and execute clean mass-conserving fold-back.
     pub fn finish_fold_cut(&mut self, u_end: f32, v_end: f32) {
-        self.color_grid.copy_from_slice(&self.rolled_grid);
+        self.conc_grid.copy_from_slice(&self.rolled_conc);
         self.heightfield.copy_from_slice(&self.rolled_height);
         let u0 = if self.cut_from_left { 0.0 } else { 1.0 };
         self.slice_and_fold(u0, self.cut_start_v, u_end, v_end);
@@ -706,8 +839,9 @@ impl MillCore {
 
     /// Cancel an aborted/too-short peel cut and restore the saved sheet mass.
     pub fn cancel_peel_cut(&mut self) {
-        self.color_grid.copy_from_slice(&self.rolled_grid);
+        self.conc_grid.copy_from_slice(&self.rolled_conc);
         self.heightfield.copy_from_slice(&self.rolled_height);
+        self.sync_colors();
     }
 
     /// Angled straight-line scraper cut & fold (Z-layer flip + reflection/rotation + mass-conserving overflow).
@@ -747,7 +881,7 @@ impl MillCore {
         }
         let fold_pos_side = pos_count <= neg_count;
 
-        self.scratch_grid.copy_from_slice(&self.color_grid);
+        self.scratch_conc.copy_from_slice(&self.conc_grid);
         self.scratch_height.copy_from_slice(&self.heightfield);
 
         // Scope peel & fold strictly to the cut's axial span [u_min, u_max] ("割到哪就只翻到哪")
@@ -807,9 +941,9 @@ impl MillCore {
                                  flip_z: bool,
                                  mode: i8,
                                  placed_h: &mut [f32],
-                                 color_grid: &mut [u8],
+                                 conc_grid: &mut [f32],
                                  scratch_height: &[f32],
-                                 scratch_grid: &[u8]| {
+                                 scratch_conc: &[f32]| {
             if sx_f < 0.0 || sx_f > max_u {
                 return;
             }
@@ -862,24 +996,16 @@ impl MillCore {
             let su = (sx_f.round() as usize).min(GRID_W - 1);
             let sv = (sy_wrapped.round() as usize) % GRID_H;
             for z in 0..LAYERS {
-                let dst_i = idx_voxel(dst_u, dst_v, z);
+                let dst_i = idx_conc(dst_u, dst_v, z);
                 let src_z = if flip_z { LAYERS - 1 - z } else { z };
-                let src_i = idx_voxel(su, sv, src_z);
-                let dst_px = [
-                    color_grid[dst_i],
-                    color_grid[dst_i + 1],
-                    color_grid[dst_i + 2],
-                    color_grid[dst_i + 3],
-                ];
-                let flap_px = [
-                    scratch_grid[src_i],
-                    scratch_grid[src_i + 1],
-                    scratch_grid[src_i + 2],
-                    scratch_grid[src_i + 3],
-                ];
+                let src_i = idx_conc(su, sv, src_z);
                 let w = (if z >= 4 { 0.88 } else { 0.25 }) * src_frac;
-                let stacked = mix_srgb_u8_km(dst_px, flap_px, w);
-                color_grid[dst_i..dst_i + 4].copy_from_slice(&stacked);
+                let stacked = mix_conc(
+                    &conc_grid[dst_i..dst_i + PIGMENT_COUNT],
+                    &scratch_conc[src_i..src_i + PIGMENT_COUNT],
+                    w,
+                );
+                conc_grid[dst_i..dst_i + PIGMENT_COUNT].copy_from_slice(&stacked);
             }
         };
 
@@ -901,9 +1027,9 @@ impl MillCore {
                     true,
                     0,
                     &mut placed_h,
-                    &mut self.color_grid,
+                    &mut self.conc_grid,
                     &self.scratch_height,
-                    &self.scratch_grid,
+                    &self.scratch_conc,
                 );
 
                 // Left-edge (u = 0) accordion fold-back (skip u = 0 to avoid double-counting primary reflection)
@@ -920,9 +1046,9 @@ impl MillCore {
                         false,
                         -1,
                         &mut placed_h,
-                        &mut self.color_grid,
+                        &mut self.conc_grid,
                         &self.scratch_height,
-                        &self.scratch_grid,
+                        &self.scratch_conc,
                     );
                 }
 
@@ -940,9 +1066,9 @@ impl MillCore {
                         false,
                         1,
                         &mut placed_h,
-                        &mut self.color_grid,
+                        &mut self.conc_grid,
                         &self.scratch_height,
-                        &self.scratch_grid,
+                        &self.scratch_conc,
                     );
                 }
             }
@@ -957,12 +1083,13 @@ impl MillCore {
         }
 
         self.fold_count += 1;
+        self.enforce_mass_conservation();
     }
 
     /// Begin peeling the sheet into a roll (saves state for feed_roll_90).
     pub fn begin_peel_roll(&mut self) {
         self.rolled_total_mass = self.total_mass();
-        self.rolled_grid.copy_from_slice(&self.color_grid);
+        self.rolled_conc.copy_from_slice(&self.conc_grid);
         self.rolled_height.copy_from_slice(&self.heightfield);
 
         let mut active_min_u = GRID_W - 1;
@@ -980,11 +1107,13 @@ impl MillCore {
                     .round() as usize;
                 let su = src_u.min(GRID_W - 1);
                 for z in 0..LAYERS {
-                    let bi = (u * LAYERS + z) * 4;
-                    let si = idx_voxel(su, GRID_H / 2, z);
-                    self.bank_colors[bi..bi + 4].copy_from_slice(&self.rolled_grid[si..si + 4]);
+                    let bi = idx_bank_conc(u, z);
+                    let si = idx_conc(su, GRID_H / 2, z);
+                    self.bank_conc[bi..bi + PIGMENT_COUNT]
+                        .copy_from_slice(&self.rolled_conc[si..si + PIGMENT_COUNT]);
                 }
             }
+            self.sync_colors();
         }
     }
 
@@ -1017,14 +1146,42 @@ impl MillCore {
         let center_end = 100usize;
         let center_span = center_end - center_start;
 
-        // Start with bare steel roller everywhere (clear ghost colors on bare steel)
+        let mut active_min_u = GRID_W - 1;
+        let mut active_max_u = 0usize;
+        for u in 0..GRID_W {
+            if self.rolled_height[idx_cell(u, GRID_H / 2)] > 0.25 {
+                active_min_u = active_min_u.min(u);
+                active_max_u = active_max_u.max(u);
+            }
+        }
+        if active_max_u <= active_min_u {
+            active_min_u = 0;
+            active_max_u = GRID_W - 1;
+        }
+        let active_span = (active_max_u - active_min_u) as f32;
+
+        // Start with bare steel heightfield everywhere
         self.heightfield.fill(0.02);
         self.bank_volume.fill(0.0);
-        for px in self.color_grid.chunks_exact_mut(4) {
-            px[0] = 200;
-            px[1] = 200;
-            px[2] = 200;
-            px[3] = 0;
+
+        // Pre-fill conc_grid with representative silicone concentration
+        // so differential Couette shear lag at the leading edge never exposes unpigmented placeholder texels.
+        let mid_u = (active_min_u + active_max_u) / 2;
+        for z in 0..LAYERS {
+            let si = idx_conc(mid_u, GRID_H / 2, z);
+            let sample = [
+                self.rolled_conc[si],
+                self.rolled_conc[si + 1],
+                self.rolled_conc[si + 2],
+                self.rolled_conc[si + 3],
+                self.rolled_conc[si + 4],
+            ];
+            let layer_start = z * GRID_H * GRID_W * PIGMENT_COUNT;
+            for slot in self.conc_grid[layer_start..layer_start + GRID_H * GRID_W * PIGMENT_COUNT]
+                .chunks_exact_mut(PIGMENT_COUNT)
+            {
+                slot.copy_from_slice(&sample);
+            }
         }
 
         let mut deposited_sheet_mass = 0.0f32;
@@ -1037,7 +1194,7 @@ impl MillCore {
             let bell = (1.0 - dist_center * dist_center).powi(2);
             // Short leading seed inside the nip so the entire visible sheet extrudes seamlessly from bank_volume
             let tongue_end = NIP_START + (24.0 * bell).round() as usize;
-            let lat_taper = (1.0 - dist_center.powi(3)).clamp(0.15, 1.0);
+            let lat_taper = (1.0 - dist_center.powi(3)).clamp(0.30, 1.0);
             let u_local_f = ((u - center_start) as f32) / (center_span as f32);
             let src_v = (u_local_f * (GRID_H as f32 - 1.0)).round() as usize;
 
@@ -1049,13 +1206,13 @@ impl MillCore {
                 // Soft rounded leading-edge taper over last 6 texels
                 let edge_taper = if v > tongue_end.saturating_sub(6) {
                     let rem = (tongue_end - v) as f32 / 6.0;
-                    rem.clamp(0.15, 1.0)
+                    rem.clamp(0.35, 1.0)
                 } else {
                     1.0
                 };
 
                 let v_frac = (v - NIP_START) as f32 / ((tongue_end - NIP_START).max(1) as f32);
-                let src_u = (v_frac * (GRID_W as f32 - 1.0)).round() as usize;
+                let src_u = (active_min_u as f32 + v_frac * active_span).round() as usize;
 
                 let dst_ci = idx_cell(u, v);
                 let src_ci = idx_cell(src_u.min(GRID_W - 1), src_v.min(GRID_H - 1));
@@ -1064,26 +1221,18 @@ impl MillCore {
                 deposited_sheet_mass += h;
 
                 for z in 0..LAYERS {
-                    let dst_i = idx_voxel(u, v, z);
+                    let dst_i = idx_conc(u, v, z);
                     let su = src_u.min(GRID_W - 1);
                     let sv = src_v.min(GRID_H - 1);
-                    let i_same = idx_voxel(su, sv, z);
-                    let i_opp = idx_voxel(su, sv, LAYERS - 1 - z);
-                    let p_same = [
-                        self.rolled_grid[i_same],
-                        self.rolled_grid[i_same + 1],
-                        self.rolled_grid[i_same + 2],
-                        self.rolled_grid[i_same + 3],
-                    ];
-                    let p_opp = [
-                        self.rolled_grid[i_opp],
-                        self.rolled_grid[i_opp + 1],
-                        self.rolled_grid[i_opp + 2],
-                        self.rolled_grid[i_opp + 3],
-                    ];
+                    let i_same = idx_conc(su, sv, z);
+                    let i_opp = idx_conc(su, sv, LAYERS - 1 - z);
                     let spiral_w = 0.25 + 0.15 * ((v as f32 / GRID_H as f32) * 12.56).sin().abs();
-                    let mixed = mix_srgb_u8_km(p_same, p_opp, spiral_w);
-                    self.color_grid[dst_i..dst_i + 4].copy_from_slice(&mixed);
+                    let mixed = mix_conc(
+                        &self.rolled_conc[i_same..i_same + PIGMENT_COUNT],
+                        &self.rolled_conc[i_opp..i_opp + PIGMENT_COUNT],
+                        spiral_w,
+                    );
+                    self.conc_grid[dst_i..dst_i + PIGMENT_COUNT].copy_from_slice(&mixed);
                 }
             }
         }
@@ -1107,33 +1256,42 @@ impl MillCore {
             let col_mass = initial_bank_mass * (w / weight_sum.max(1e-4));
             self.bank_volume[u] = col_mass / (NIP_WIDTH as f32);
 
-            // Sample rotated 90-degree colors from rolled_grid (old v -> new u, old u -> feed axis)
+            // Sample rotated 90-degree concentrations from rolled_conc (old v -> new u, old u -> feed axis)
             let src_v = (((i as f32) / (center_span as f32)) * (GRID_H as f32 - 1.0))
                 .round() as usize;
             let su_a = (GRID_W / 6).min(GRID_W - 1);
             let su_b = (GRID_W / 2).min(GRID_W - 1);
             for z in 0..LAYERS {
-                let bi = (u * LAYERS + z) * 4;
-                let ia = idx_voxel(su_a, src_v.min(GRID_H - 1), z);
-                let ib = idx_voxel(su_b, src_v.min(GRID_H - 1), LAYERS - 1 - z);
-                let pa = [
-                    self.rolled_grid[ia],
-                    self.rolled_grid[ia + 1],
-                    self.rolled_grid[ia + 2],
-                    self.rolled_grid[ia + 3],
-                ];
-                let pb = [
-                    self.rolled_grid[ib],
-                    self.rolled_grid[ib + 1],
-                    self.rolled_grid[ib + 2],
-                    self.rolled_grid[ib + 3],
-                ];
-                let mixed = mix_srgb_u8_km(pa, pb, 0.35);
-                self.bank_colors[bi..bi + 4].copy_from_slice(&mixed);
+                let bi = idx_bank_conc(u, z);
+                let ia = idx_conc(su_a, src_v.min(GRID_H - 1), z);
+                let ib = idx_conc(su_b, src_v.min(GRID_H - 1), LAYERS - 1 - z);
+                let mixed = mix_conc(
+                    &self.rolled_conc[ia..ia + PIGMENT_COUNT],
+                    &self.rolled_conc[ib..ib + PIGMENT_COUNT],
+                    0.35,
+                );
+                self.bank_conc[bi..bi + PIGMENT_COUNT].copy_from_slice(&mixed);
+            }
+        }
+
+        // Clamp outer bank_conc to edge concentrations so spreading never pulls stale/bare values
+        for u in 0..center_start {
+            for z in 0..LAYERS {
+                let dst = idx_bank_conc(u, z);
+                let src = idx_bank_conc(center_start, z);
+                self.bank_conc.copy_within(src..src + PIGMENT_COUNT, dst);
+            }
+        }
+        for u in center_end..GRID_W {
+            for z in 0..LAYERS {
+                let dst = idx_bank_conc(u, z);
+                let src = idx_bank_conc(center_end - 1, z);
+                self.bank_conc.copy_within(src..src + PIGMENT_COUNT, dst);
             }
         }
 
         self.fold_count += 1;
+        self.enforce_mass_conservation();
     }
 
     /// Incrementally feed a fraction (0..1) of the upright roll's remaining mass into the Rolling Bank
@@ -1180,34 +1338,28 @@ impl MillCore {
                         .round() as usize;
                     let sv = src_v.min(GRID_H - 1);
                     for z in 0..LAYERS {
-                        let bi = (u * LAYERS + z) * 4;
-                        let si_a = idx_voxel(su, sv, z);
-                        let si_b = idx_voxel(su, sv, LAYERS - 1 - z);
-                        let pa = [
-                            self.rolled_grid[si_a],
-                            self.rolled_grid[si_a + 1],
-                            self.rolled_grid[si_a + 2],
-                            self.rolled_grid[si_a + 3],
-                        ];
-                        let pb = [
-                            self.rolled_grid[si_b],
-                            self.rolled_grid[si_b + 1],
-                            self.rolled_grid[si_b + 2],
-                            self.rolled_grid[si_b + 3],
-                        ];
-                        let feed_px = mix_srgb_u8_km(pa, pb, 0.35);
+                        let bi = idx_bank_conc(u, z);
+                        let si_a = idx_conc(su, sv, z);
+                        let si_b = idx_conc(su, sv, LAYERS - 1 - z);
+                        let feed_c = mix_conc(
+                            &self.rolled_conc[si_a..si_a + PIGMENT_COUNT],
+                            &self.rolled_conc[si_b..si_b + PIGMENT_COUNT],
+                            0.35,
+                        );
                         let cur_b = [
-                            self.bank_colors[bi],
-                            self.bank_colors[bi + 1],
-                            self.bank_colors[bi + 2],
-                            self.bank_colors[bi + 3],
+                            self.bank_conc[bi],
+                            self.bank_conc[bi + 1],
+                            self.bank_conc[bi + 2],
+                            self.bank_conc[bi + 3],
+                            self.bank_conc[bi + 4],
                         ];
-                        let mixed = mix_srgb_u8_km(cur_b, feed_px, ratio);
-                        self.bank_colors[bi..bi + 4].copy_from_slice(&mixed);
+                        let mixed = mix_conc(&cur_b, &feed_c, ratio);
+                        self.bank_conc[bi..bi + PIGMENT_COUNT].copy_from_slice(&mixed);
                     }
                 }
             }
         }
+        self.enforce_mass_conservation();
     }
 
     /// Convenience single-step roll and 90-degree re-feed (used by tests).
@@ -1370,17 +1522,19 @@ mod tests {
     #[test]
     fn slice_and_fold_reverses_z_layers() {
         let mut mill = MillCore::new(0);
-        // Paint bottom layer (z=0) bright red and top layer (z=7) blue on one half
+        // Paint bottom layer (z=0) Magenta and top layer (z=7) Cyan on one half
         for v in 0..GRID_H {
             for u in 0..40 {
-                let bot = idx_voxel(u, v, 0);
-                mill.color_grid[bot..bot + 4].copy_from_slice(&[240, 20, 20, 240]);
-                let top = idx_voxel(u, v, 7);
-                mill.color_grid[top..top + 4].copy_from_slice(&[20, 40, 240, 240]);
+                let bot = idx_conc(u, v, 0);
+                mill.conc_grid[bot..bot + PIGMENT_COUNT].copy_from_slice(&[0.0, 0.8, 0.0, 0.0, 0.0]);
+                let top = idx_conc(u, v, 7);
+                mill.conc_grid[top..top + PIGMENT_COUNT].copy_from_slice(&[0.8, 0.0, 0.0, 0.0, 0.0]);
             }
         }
+        mill.sync_colors();
         mill.slice_and_fold(0.32, 0.0, 0.32, 1.0);
-        // Check opposite side top layer (z=7) received flipped bottom red
+        mill.sync_colors();
+        // Check opposite side top layer (z=7) received flipped bottom Magenta (R > B)
         let flipped_top = idx_voxel(50, 128, 7);
         assert!(
             mill.color_grid[flipped_top] > mill.color_grid[flipped_top + 2],
@@ -1392,43 +1546,47 @@ mod tests {
     #[test]
     fn roll_and_refeed_rotates_90_degrees() {
         let mut mill = MillCore::new(0);
-        // Paint a narrow stripe along u = 16 (left side) across all v
+        // Paint a narrow stripe along u = 16 (left side) across all v with Magenta
         for v in 0..GRID_H {
-            let i = idx_voxel(16, v, 7);
-            mill.color_grid[i..i + 4].copy_from_slice(&[240, 20, 20, 250]);
+            let i = idx_conc(16, v, 7);
+            mill.conc_grid[i..i + PIGMENT_COUNT].copy_from_slice(&[0.0, 0.9, 0.0, 0.0, 0.0]);
         }
+        mill.sync_colors();
         mill.roll_and_refeed();
-        // After 90-deg rotation, that stripe should now appear across the center u = 64 inside the leading tongue
-        let rotated_i = idx_voxel(64, 130, 7);
+        // After 90-deg rotation, u=16 (16/127 ≈ 0.126 of width) maps to v ≈ 116 + 0.126*24 ≈ 119 at u=64
+        let rotated_i = idx_conc(64, 119, 7);
         assert!(
-            mill.color_grid[rotated_i] > 200,
-            "Expected rotated stripe across u=64, got {:?}",
-            &mill.color_grid[rotated_i..rotated_i + 4]
+            mill.conc_grid[rotated_i + 1] > 0.2,
+            "Expected rotated Magenta stripe across u=64, v=119, got {:?}",
+            &mill.conc_grid[rotated_i..rotated_i + PIGMENT_COUNT]
         );
     }
 
     #[test]
     fn roll_and_refeed_mixes_left_and_right_colors() {
         let mut mill = MillCore::new(0);
-        // Paint left half pure red, right half pure blue
+        // Paint left half Magenta, right half Cyan
         for v in 0..GRID_H {
             for u in 0..GRID_W {
-                let px = if u < GRID_W / 2 {
-                    [235, 25, 25, 250]
+                let c = if u < GRID_W / 2 {
+                    [0.0, 0.6, 0.0, 0.0, 0.0]
                 } else {
-                    [25, 45, 235, 250]
+                    [0.6, 0.0, 0.0, 0.0, 0.0]
                 };
                 for z in 0..LAYERS {
-                    let i = idx_voxel(u, v, z);
-                    mill.color_grid[i..i + 4].copy_from_slice(&px);
+                    let i = idx_conc(u, v, z);
+                    mill.conc_grid[i..i + PIGMENT_COUNT].copy_from_slice(&c);
                 }
             }
         }
+        mill.total_pigment_grams = [42.5, 42.5, 0.0, 0.0, 0.0];
+        mill.sync_colors();
         mill.roll_and_refeed();
         for _ in 0..60 {
             mill.step(0.016, 1.0);
         }
-        // Both sides of the Rolling Bank should now have both red and blue blended (symmetric, not stuck on one side)
+        mill.sync_colors();
+        // Both sides of the Rolling Bank should now have both Magenta and Cyan blended symmetrically
         let left_bi = (40 * LAYERS + 4) * 4;
         let right_bi = (88 * LAYERS + 4) * 4;
         let left_px = &mill.bank_colors[left_bi..left_bi + 4];
@@ -1482,5 +1640,49 @@ mod tests {
             mass_before,
             mass_after
         );
+    }
+
+    #[test]
+    fn recipe_drops_converge_to_target_delta_e() {
+        for seed in [424242u32, 1337, 987654] {
+            let mut mill = MillCore::new(0);
+            mill.randomize_target(seed);
+            for pid in 0..PIGMENT_COUNT {
+                let g = mill.target_recipe_grams[pid];
+                if g > 0.5 {
+                    // Split into two drops to verify order & split-drop invariance
+                    let g1 = (g * 0.6).floor();
+                    let g2 = g - g1;
+                    if g1 > 0.0 {
+                        mill.cut_and_drop_pigment(pid, g1);
+                    }
+                    if g2 > 0.0 {
+                        mill.cut_and_drop_pigment(pid, g2);
+                    }
+                }
+            }
+            for _ in 0..240 {
+                mill.step(0.016, 2.5);
+            }
+            mill.roll_and_refeed();
+            for _ in 0..240 {
+                mill.step(0.016, 2.5);
+            }
+            mill.roll_and_refeed();
+            for _ in 0..240 {
+                mill.step(0.016, 2.5);
+            }
+            mill.sync_colors();
+            let m = mill.compute_metrics().unwrap();
+            assert!(
+                m.delta_e <= 2.2,
+                "Expected recipe drops to converge to target (seed={}): final_de={}, homog={}, target={:?}, avg={:?}",
+                seed,
+                m.delta_e,
+                m.homogeneity,
+                mill.target_rgb,
+                m.avg_rgb
+            );
+        }
     }
 }
