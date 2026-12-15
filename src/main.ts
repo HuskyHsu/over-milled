@@ -13,6 +13,7 @@ import {
 } from './ui/arcadeMode';
 import { computeColorHint } from './ui/colorHint';
 import { renderArcadeCard } from './ui/arcadeCard';
+import { initMobileViewport } from './ui/mobileViewport';
 
 async function bootstrap() {
   const canvas = document.getElementById('mill-canvas') as HTMLCanvasElement;
@@ -30,9 +31,27 @@ async function bootstrap() {
   const deltaToastEl = document.getElementById('delta-toast')!;
   const sliceBadgeEl = document.getElementById('slice-badge')!;
   const pigmentLogEl = document.getElementById('pigment-log')!;
+  const targetCardEl = document.querySelector('.target-card') as HTMLElement;
+
+  const stageIntroBannerEl = document.getElementById('stage-intro-banner')!;
+  const introKickerEl = document.getElementById('intro-kicker')!;
+  const introSwatchEl = document.getElementById('intro-swatch')!;
+  const introTitleEl = document.getElementById('intro-title')!;
+  const introGoalEl = document.getElementById('intro-goal')!;
+  const introCtaEl = document.getElementById('intro-cta')!;
+
+  const clearBannerEl = document.getElementById('clear-banner')!;
+  const clearKickerEl = document.getElementById('clear-kicker')!;
+  const clearTitleEl = document.getElementById('clear-title')!;
+  const clearStatsEl = document.getElementById('clear-stats')!;
+  const btnNextStage = document.getElementById('btn-next-stage')!;
 
   const btnModeToggle = document.getElementById('btn-mode-toggle')!;
   const btnCheatToggle = document.getElementById('btn-cheat-toggle')!;
+  const btnFullscreen = document.getElementById('btn-fullscreen')!;
+  const mobileLaunchOverlay = document.getElementById('mobile-launch-overlay')!;
+  const btnMobileStart = document.getElementById('btn-mobile-start')!;
+  const btnMobileDismiss = document.getElementById('btn-mobile-dismiss')!;
   const arcadeBarEl = document.getElementById('arcade-bar')!;
   const arcStageEl = document.getElementById('arc-stage')!;
   const arcScoreEl = document.getElementById('arc-score')!;
@@ -72,8 +91,12 @@ async function bootstrap() {
   let peakContrast = 0;
   let lastSnapshotTime = 0;
   let autoFinishHold = 0;
+  let wasLockingTarget = false;
   let hasAddedPigment = false;
   let deltaToastTimer: number | null = null;
+  let introBannerTimer: number | null = null;
+  let introFadeTimer: number | null = null;
+  let zenFinishTimer: number | null = null;
   const pigmentLog: { pid: number; grams: number }[] = [];
 
   const LOG_META = [
@@ -95,6 +118,63 @@ async function bootstrap() {
     deltaToastTimer = window.setTimeout(() => {
       deltaToastEl.classList.add('hidden');
     }, 950);
+  };
+
+  const dismissIntroBanner = () => {
+    if (introBannerTimer !== null) {
+      window.clearTimeout(introBannerTimer);
+      introBannerTimer = null;
+    }
+    if (stageIntroBannerEl.classList.contains('hidden')) return;
+    stageIntroBannerEl.classList.add('is-fading');
+    if (introFadeTimer !== null) window.clearTimeout(introFadeTimer);
+    introFadeTimer = window.setTimeout(() => {
+      stageIntroBannerEl.classList.add('hidden');
+      stageIntroBannerEl.classList.remove('is-fading');
+    }, 280);
+  };
+
+  const showIntroBanner = (hex: string, label: string) => {
+    if (introBannerTimer !== null) window.clearTimeout(introBannerTimer);
+    if (introFadeTimer !== null) window.clearTimeout(introFadeTimer);
+
+    introSwatchEl.style.backgroundColor = hex;
+    if (gameMode === 'arcade') {
+      const cfg = getStageConfig(arcadeState.stage);
+      const bankNote = arcadeState.bankedSec > 0 ? ` (+${arcadeState.bankedSec}s BANK)` : '';
+      introKickerEl.textContent = `STAGE ${arcadeState.stage} · ${cfg.label}`;
+      introTitleEl.textContent = `TARGET ${hex}`;
+      introGoalEl.textContent = `ΔE ≤ ${cfg.maxDeltaE} · MIX ≥ ${cfg.minHomog}% · ${stageTimeLimit}s${bankNote}`;
+      introCtaEl.textContent = 'SLICE & DROP PIGMENT TO START TIMER';
+    } else {
+      introKickerEl.textContent = 'ZEN BATCH';
+      introTitleEl.textContent = label;
+      introGoalEl.textContent = 'TARGET ΔE ≤ 3.5 · MIX ≥ 90%';
+      introCtaEl.textContent = 'SLICE & DROP PIGMENT TO BEGIN';
+    }
+
+    stageIntroBannerEl.classList.remove('hidden', 'is-fading');
+    stageIntroBannerEl.style.animation = 'none';
+    void stageIntroBannerEl.offsetWidth;
+    stageIntroBannerEl.style.animation = '';
+  };
+
+  const showClearBanner = (
+    kicker: string,
+    title: string,
+    chips: { text: string; tone?: 'gold' | 'green' }[],
+    showNextBtn = true
+  ) => {
+    clearKickerEl.textContent = kicker;
+    clearTitleEl.textContent = title;
+    clearStatsEl.innerHTML = chips
+      .map((c) => `<span class="clear-chip${c.tone ? ` ${c.tone}` : ''}">${c.text}</span>`)
+      .join('');
+    btnNextStage.classList.toggle('hidden', !showNextBtn);
+    clearBannerEl.classList.remove('hidden');
+    clearBannerEl.style.animation = 'none';
+    void clearBannerEl.offsetWidth;
+    clearBannerEl.style.animation = '';
   };
 
   const renderPigmentLog = () => {
@@ -145,6 +225,15 @@ async function bootstrap() {
   const unlockAudioOnce = () => audio.unlock();
   window.addEventListener('pointerdown', unlockAudioOnce, { once: true });
 
+  initMobileViewport({
+    btnFullscreen,
+    overlay: mobileLaunchOverlay,
+    btnStart: btnMobileStart,
+    btnDismiss: btnMobileDismiss,
+    onUnlockAudio: unlockAudioOnce,
+    onEnableSensors: () => millScene.enableSensorParallax(),
+  });
+
   const syncCheatUI = () => {
     if (!cheatEnabled) {
       cheatBannerEl.classList.add('hidden');
@@ -183,7 +272,7 @@ async function bootstrap() {
     }
   };
 
-  const syncTargetUI = () => {
+  const syncTargetUI = (): string => {
     const e = bridge.engine;
     const hex =
       '#' +
@@ -197,12 +286,17 @@ async function bootstrap() {
     targetSwatchEl.style.backgroundColor = hex;
     syncCheatUI();
     syncArcadeHUD();
+    return hex;
   };
 
   const resetBatch = (presetIdx: number, randomize = false) => {
     if (stageTransitionTimer !== null) {
       window.clearTimeout(stageTransitionTimer);
       stageTransitionTimer = null;
+    }
+    if (zenFinishTimer !== null) {
+      window.clearTimeout(zenFinishTimer);
+      zenFinishTimer = null;
     }
     stageTransitioning = false;
     currentPreset = presetIdx % bridge.engine.preset_count();
@@ -222,6 +316,7 @@ async function bootstrap() {
       customTargetLabel = '';
     }
     millScene.resetSnapshot();
+    millScene.resetVisualEffects();
     elapsedSec = 0;
     stageTimeLimit = getStageTimeLimit(arcadeState.stage, arcadeState.bankedSec);
     stageRemainingSec = stageTimeLimit;
@@ -230,23 +325,28 @@ async function bootstrap() {
     if (mixProgressFillEl) mixProgressFillEl.style.width = '0%';
     peakContrast = 0;
     autoFinishHold = 0;
+    wasLockingTarget = false;
     hasAddedPigment = false;
     pigmentLog.length = 0;
     renderPigmentLog();
     isFinished = false;
     turboActive = false;
     btnTurbo.classList.remove('active');
+    targetCardEl.classList.remove('is-close', 'is-matched');
     mixedSwatchBoxEl.classList.add('hidden');
     sliceBadgeEl.classList.add('hidden');
     statusToastEl.classList.add('hidden');
     deltaToastEl.classList.add('hidden');
+    clearBannerEl.classList.add('hidden');
     finishModal.classList.add('hidden');
-    syncTargetUI();
+    const targetHex = syncTargetUI();
+    const label = customTargetLabel || bridge.engine.preset_name(currentPreset);
+    showIntroBanner(targetHex, label);
   };
 
   const startNewArcadeRun = () => {
     arcadeState = createInitialArcadeRun();
-    resetBatch(0, true);
+    resetBatch(0, false);
   };
 
   const resolveArcadeStage = (isTimeout: boolean) => {
@@ -262,7 +362,11 @@ async function bootstrap() {
     const outcome = resolveStageOutcome(arcadeState, evalRes, stageRemainingSec, isTimeout);
 
     if (outcome.passed) {
-      audio.playFinishChime();
+      dismissIntroBanner();
+      targetCardEl.classList.remove('is-close');
+      targetCardEl.classList.add('is-matched');
+      millScene.triggerGoldClearEffect();
+      audio.playStageClearFanfare(arcadeState.combo);
       arcadeState.totalScore += outcome.pointsEarned;
       arcadeState.combo = outcome.nextCombo;
       arcadeState.maxCombo = Math.max(arcadeState.maxCombo, outcome.nextCombo);
@@ -276,16 +380,24 @@ async function bootstrap() {
         earlyClear: outcome.earlyClear,
       });
 
-      const msg = outcome.earlyClear
-        ? `STAGE ${arcadeState.stage} CLEAR! +${outcome.pointsEarned} PTS${outcome.nextBankedSec > 0 ? ` • +${outcome.nextBankedSec}s BANK` : ''}`
-        : `TIME UP — PASSED (${evalRes.totalScore}/${outcome.config.minPassScore})! +${outcome.pointsEarned}`;
-      showDeltaToast(msg);
-      syncArcadeHUD();
+      const chips: { text: string; tone?: 'gold' | 'green' }[] = [
+        { text: `+${outcome.pointsEarned} PTS`, tone: 'gold' },
+      ];
+      if (outcome.speedBonus > 0) {
+        chips.push({ text: `SPEED +${outcome.speedBonus}`, tone: 'gold' });
+      }
+      chips.push({ text: `${arcadeState.combo.toFixed(2)}x COMBO` });
+      if (outcome.nextBankedSec > 0) {
+        chips.push({ text: `+${outcome.nextBankedSec}s BANK`, tone: 'green' });
+      }
 
-      stageTransitionTimer = window.setTimeout(() => {
-        arcadeState.stage += 1;
-        resetBatch(currentPreset + 1, true);
-      }, 1150);
+      showClearBanner(
+        outcome.earlyClear ? 'EARLY CLEAR!' : `PASSED (${evalRes.totalScore}/${outcome.config.minPassScore})`,
+        `STAGE ${arcadeState.stage} CLEAR`,
+        chips,
+        true
+      );
+      syncArcadeHUD();
     } else {
       // Run Over!
       isFinished = true;
@@ -309,9 +421,12 @@ async function bootstrap() {
       resolveArcadeStage(false);
       return;
     }
-    if (isFinished) return;
+    if (isFinished || stageTransitioning) return;
     isFinished = true;
+    dismissIntroBanner();
     statusToastEl.classList.add('hidden');
+    targetCardEl.classList.remove('is-close');
+    targetCardEl.classList.add('is-matched');
 
     bridge.engine.refresh_metrics();
     const e = bridge.engine;
@@ -319,7 +434,19 @@ async function bootstrap() {
     const homog = e.homogeneity();
     const evalRes = evaluateBatch(deltaE, homog, elapsedSec, pigmentLog.length);
 
-    audio.playFinishChime();
+    millScene.triggerGoldClearEffect();
+    audio.playStageClearFanfare(1.0);
+
+    const titleText = deltaE <= 2.2 ? 'PERFECT MATCH!' : deltaE <= 3.5 ? 'GREAT MATCH!' : 'BATCH COMPLETE';
+    showClearBanner(
+      'ZEN BATCH',
+      titleText,
+      [
+        { text: `SCORE ${evalRes.totalScore}`, tone: 'gold' },
+        { text: `ΔE ${deltaE.toFixed(2)}`, tone: 'green' },
+      ],
+      false
+    );
 
     const marbleCanvas = millScene.extractMarbleCanvas();
     renderPantoneCard(pantoneCanvas, {
@@ -336,10 +463,14 @@ async function bootstrap() {
     });
 
     resultGradeEl.textContent = evalRes.grade;
-    resultTitleEl.textContent = deltaE <= 2.2 ? 'PERFECT MATCH!' : deltaE <= 3.5 ? 'GREAT MATCH!' : 'BATCH COMPLETE';
+    resultTitleEl.textContent = titleText;
     resultSubEl.textContent = `SCORE ${evalRes.totalScore} / 100  •  ΔE ${deltaE.toFixed(2)}`;
     btnPlayAgain.textContent = 'NEXT BATCH';
-    finishModal.classList.remove('hidden');
+
+    zenFinishTimer = window.setTimeout(() => {
+      clearBannerEl.classList.add('hidden');
+      finishModal.classList.remove('hidden');
+    }, 700);
   };
 
   // Turbo hold (button + Spacebar) for 2.5x milling speed
@@ -389,6 +520,7 @@ async function bootstrap() {
   millScene.onSelectPigment = () => {
     if (isFinished) return;
     audio.unlock();
+    dismissIntroBanner();
     scraperEnabled = false;
     btnScraper.setAttribute('aria-pressed', 'false');
   };
@@ -397,6 +529,7 @@ async function bootstrap() {
   millScene.onChopPigment = (pid, grams) => {
     if (isFinished) return;
     audio.unlock();
+    dismissIntroBanner();
     const uNorm = bridge.engine.cut_and_drop_pigment(pid, grams);
     millScene.spawnFallingBlock(pid, uNorm, grams);
     audio.playScraperSlice();
@@ -455,6 +588,11 @@ async function bootstrap() {
     }
   });
   btnNextTarget.addEventListener('click', () => resetBatch(currentPreset + 1, true));
+  btnNextStage.addEventListener('click', () => {
+    if (gameMode !== 'arcade' || !stageTransitioning) return;
+    arcadeState.stage += 1;
+    resetBatch(arcadeState.stage - 1, arcadeState.stage > 2);
+  });
   btnFinish.addEventListener('click', finishAndEvaluate);
   btnPlayAgain.addEventListener('click', () => {
     if (gameMode === 'arcade') {
@@ -568,16 +706,30 @@ async function bootstrap() {
           millScene.capturePeakMarble();
         }
 
-        // Smart Auto-Finish: stage-scaled ΔE00 & Homogeneity held for 0.35s
-        if (hasAddedPigment && de <= targetDeGate && homog >= targetHomogGate) {
+        // Smart Auto-Finish: stage-scaled ΔE00 & Homogeneity held for 0.85s (after roll finishes)
+        const isLocking =
+          hasAddedPigment && !millScene.isRolling() && de <= targetDeGate && homog >= targetHomogGate;
+        const isClose = !isLocking && hasAddedPigment && de <= targetDeGate * 1.4;
+        targetCardEl.classList.toggle('is-matched', isLocking);
+        targetCardEl.classList.toggle('is-close', isClose);
+
+        if (isLocking) {
+          if (!wasLockingTarget) {
+            audio.playTargetLockTick();
+          }
+          wasLockingTarget = true;
           autoFinishHold += 0.125;
-          statusToastEl.textContent = 'TARGET MATCHED! AUTO-FINISHING...';
+          millScene.setLockGlow(Math.min(0.5, (autoFinishHold / 0.85) * 0.5));
+          const lockPct = Math.min(100, Math.round((autoFinishHold / 0.85) * 100));
+          statusToastEl.textContent = `TARGET MATCHED! LOCKING ${lockPct}%`;
           statusToastEl.classList.remove('hidden');
-          if (autoFinishHold >= 0.35) {
+          if (autoFinishHold >= 0.85) {
             finishAndEvaluate();
           }
         } else {
+          wasLockingTarget = false;
           autoFinishHold = 0;
+          millScene.setLockGlow(0);
           statusToastEl.classList.add('hidden');
         }
       }

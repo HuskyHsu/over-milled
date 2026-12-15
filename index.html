@@ -2,7 +2,11 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="theme-color" content="#103b42" />
     <title>Over-Milled!</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -22,6 +26,9 @@
             </div>
             <button id="btn-mode-toggle" class="hud-chip-btn active" title="Switch between Arcade and Zen mode">ARCADE</button>
             <button id="btn-cheat-toggle" class="hud-chip-btn" title="Show target pigment recipe (Test Cheat)">RECIPE</button>
+            <button id="btn-fullscreen" class="hud-chip-btn icon-chip" title="Toggle Landscape Fullscreen" aria-label="Toggle Fullscreen">
+              <svg class="chip-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+            </button>
           </div>
           <div id="arcade-bar" class="arcade-bar">
             <span class="arc-stat" id="arc-stage">STAGE 1</span>
@@ -84,6 +91,27 @@
       <div id="delta-toast" class="delta-toast hidden"></div>
       <div id="slice-badge" class="slice-badge hidden"></div>
 
+      <!-- Center-stage Target Intro Banner -->
+      <div id="stage-intro-banner" class="center-banner intro-banner hidden" aria-live="polite">
+        <div class="intro-kicker" id="intro-kicker">STAGE 1 · WARMUP</div>
+        <div class="intro-main">
+          <div class="intro-swatch" id="intro-swatch"></div>
+          <div class="intro-info">
+            <div class="intro-title" id="intro-title">TARGET #E86F52</div>
+            <div class="intro-goal" id="intro-goal">ΔE ≤ 5.5 · MIX ≥ 85% · 25s</div>
+          </div>
+        </div>
+        <div class="intro-cta" id="intro-cta">SLICE &amp; DROP PIGMENT TO START</div>
+      </div>
+
+      <!-- Center-stage Early Clear / Celebration Banner -->
+      <div id="clear-banner" class="center-banner clear-banner hidden" aria-live="polite">
+        <div class="clear-kicker" id="clear-kicker">EARLY CLEAR!</div>
+        <div class="clear-title" id="clear-title">STAGE 1 CLEAR</div>
+        <div class="clear-stats" id="clear-stats"></div>
+        <button id="btn-next-stage" class="clear-next-btn">NEXT STAGE →</button>
+      </div>
+
       <!-- Independent Tactile Game Controls -->
       <footer class="hud-bottom-dock">
         <button id="btn-restart" class="game-btn secondary" title="Reset batch">
@@ -117,6 +145,24 @@
           <span>FINISH</span>
         </button>
       </footer>
+
+      <!-- Mobile Landscape Fullscreen Prompt -->
+      <div id="mobile-launch-overlay" class="mobile-launch-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="mobile-launch-title">
+        <div class="mobile-launch-card">
+          <div class="rotate-phone-icon" aria-hidden="true">
+            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="14" y="6" width="20" height="36" rx="4" />
+              <line x1="22" y1="37" x2="26" y2="37" />
+              <path d="M8 22a16 16 0 0 1 6-12" />
+              <polyline points="8 16 8 22 14 22" />
+            </svg>
+          </div>
+          <h2 id="mobile-launch-title">LANDSCAPE FULLSCREEN</h2>
+          <p id="mobile-launch-desc">Rotate to landscape &amp; tap below for fullscreen + tilt camera.</p>
+          <button id="btn-mobile-start" class="action-btn primary mobile-start-btn">PLAY FULLSCREEN</button>
+          <button id="btn-mobile-dismiss" class="mobile-dismiss-btn">Continue anyway</button>
+        </div>
+      </div>
 
       <!-- Pantone Evaluation Modal -->
       <div id="finish-modal" class="modal-backdrop hidden">

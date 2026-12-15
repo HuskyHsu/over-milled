@@ -45,8 +45,8 @@ export function getStageConfig(stage: number): StageConfig {
   if (stage <= 2) {
     return {
       stage,
-      maxDeltaE: 5.5,
-      minHomog: 85,
+      maxDeltaE: 4.0,
+      minHomog: 90,
       minPassScore: 55,
       baseTimeSec: 25,
       label: 'WARMUP',
@@ -55,8 +55,8 @@ export function getStageConfig(stage: number): StageConfig {
   if (stage <= 4) {
     return {
       stage,
-      maxDeltaE: 4.2,
-      minHomog: 88,
+      maxDeltaE: 3.4,
+      minHomog: 91,
       minPassScore: 62,
       baseTimeSec: 25,
       label: 'STANDARD',
@@ -65,8 +65,8 @@ export function getStageConfig(stage: number): StageConfig {
   if (stage <= 7) {
     return {
       stage,
-      maxDeltaE: 3.5,
-      minHomog: 90,
+      maxDeltaE: 2.9,
+      minHomog: 92,
       minPassScore: 70,
       baseTimeSec: 25,
       label: 'PRO',
@@ -74,8 +74,8 @@ export function getStageConfig(stage: number): StageConfig {
   }
   return {
     stage,
-    maxDeltaE: 2.8,
-    minHomog: 92,
+    maxDeltaE: 2.4,
+    minHomog: 93,
     minPassScore: 75,
     baseTimeSec: 22,
     label: 'MASTER',

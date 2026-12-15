@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { WasmMillBridge } from '../wasm/bridge';
 import { createSiliconeMaterial } from './siliconeShader';
+import { SensorParallax } from '../input/sensorParallax';
 
 export interface CutEvent {
   u0: number;
@@ -76,6 +77,8 @@ export class MillScene {
   private _tmpUV = new THREE.Vector2();
   private pointerParallaxX = 0;
   private pointerParallaxY = 0;
+  private readonly isTouchDevice: boolean;
+  public readonly sensorParallax = new SensorParallax(20);
   private canvasRect!: DOMRect;
   private cachedClayUnitGeo!: THREE.BoxGeometry;
 
@@ -106,6 +109,20 @@ export class MillScene {
     onApply: () => void;
     onFeedIncrement: (delta: number) => void;
   } | null = null;
+
+  // Celebration / lock-in golden glow & 3D sparkle burst
+  private goldGlow = 0;
+  private goldGlowTarget = 0;
+  private goldBurstTimer = 0;
+  private camPunch = 0;
+  private goldParticles: {
+    mesh: THREE.Mesh;
+    vel: THREE.Vector3;
+    rotVel: THREE.Vector3;
+    life: number;
+    maxLife: number;
+  }[] = [];
+  private goldParticleGeo: THREE.OctahedronGeometry | null = null;
 
   public onSliceCut?: (cut: CutEvent) => void;
   public onChopPigment?: (pigmentId: number, grams: number) => void;
@@ -147,7 +164,7 @@ export class MillScene {
 
     // Pulled-back front-elevated camera so all 5 top pigment boards & bench props frame cleanly
     const aspect = window.innerWidth / window.innerHeight;
-    const fov = aspect < 0.85 ? 46 : 36;
+    const fov = this.computeResponsiveFov(window.innerWidth, window.innerHeight);
     this.camera = new THREE.PerspectiveCamera(fov, aspect, 0.1, 50);
     this.camera.position.set(0, 5.15, 8.15);
     this.camera.lookAt(0, 0.20, -0.05);
@@ -217,9 +234,23 @@ export class MillScene {
     this.buildEnvironment();
     this.buildMillMachine();
     this.cachedClayUnitGeo = this.createClayGeometry(1.0, 0.28, 0.38, 4);
+    this.isTouchDevice =
+      window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+    this.sensorParallax.tryAutoStart();
     this.canvasRect = canvas.getBoundingClientRect();
     this.bindPointerEvents(canvas);
     window.addEventListener('resize', this.handleResize);
+  }
+
+  public enableSensorParallax(): Promise<boolean> {
+    return this.sensorParallax.requestAndEnable();
+  }
+
+  private computeResponsiveFov(w: number, h: number): number {
+    const aspect = w / Math.max(1, h);
+    if (aspect < 0.85) return 46;
+    if (aspect > 1.75 && h < 520) return 38;
+    return 36;
   }
 
   private createPastelStudioEnv(): THREE.Scene {
@@ -1110,6 +1141,65 @@ export class MillScene {
     return this.rollAnim !== null;
   }
 
+  public setLockGlow(level: number): void {
+    this.goldGlowTarget = Math.max(0, Math.min(0.55, level));
+  }
+
+  public triggerGoldClearEffect(): void {
+    this.goldBurstTimer = 1.15;
+    this.goldGlow = 1.0;
+    this.goldGlowTarget = 0.42;
+    this.camPunch = 1.0;
+
+    // Spawn golden octahedron sparkles rising from the silicone roller
+    if (!this.goldParticleGeo) {
+      this.goldParticleGeo = new THREE.OctahedronGeometry(0.085, 0);
+    }
+    const geo = this.goldParticleGeo;
+    for (let i = 0; i < 28; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 3 === 0 ? 0xfff3b0 : i % 2 === 0 ? 0xffd43b : 0xf59f00,
+        transparent: true,
+        opacity: 1.0,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      const u = (Math.random() - 0.5) * 4.1;
+      const theta = (Math.random() - 0.5) * 1.4;
+      mesh.position.set(
+        u,
+        0.15 + Math.cos(theta) * 0.98,
+        1.04 + Math.sin(theta) * 0.98
+      );
+      const speed = 1.8 + Math.random() * 2.8;
+      const vel = new THREE.Vector3(
+        (Math.random() - 0.5) * 2.4,
+        speed,
+        (Math.random() - 0.3) * 1.8
+      );
+      const rotVel = new THREE.Vector3(
+        (Math.random() - 0.5) * 10,
+        (Math.random() - 0.5) * 10,
+        (Math.random() - 0.5) * 10
+      );
+      const maxLife = 0.75 + Math.random() * 0.45;
+      this.scene.add(mesh);
+      this.goldParticles.push({ mesh, vel, rotVel, life: maxLife, maxLife });
+    }
+  }
+
+  public resetVisualEffects(): void {
+    this.goldGlow = 0;
+    this.goldGlowTarget = 0;
+    this.goldBurstTimer = 0;
+    this.camPunch = 0;
+    this.siliconeMat.uniforms.uGoldGlow.value = 0;
+    for (const p of this.goldParticles) {
+      this.scene.remove(p.mesh);
+      (p.mesh.material as THREE.Material).dispose();
+    }
+    this.goldParticles.length = 0;
+  }
+
   public syncAndRender(dt: number, uploadTextures = true): void {
     if (uploadTextures) {
       const views = this.bridge.getViews();
@@ -1252,11 +1342,50 @@ export class MillScene {
       }
     }
 
-    // Subtle damped camera micro-parallax (Bruno Simon-inspired spatial breathing)
-    const targetCamX = this.pointerParallaxX * 0.24;
-    const targetCamY = 5.15 + this.pointerParallaxY * 0.14;
+    // Update shader time & golden clear glow
+    this.siliconeMat.uniforms.uTime.value += dt;
+    if (this.goldBurstTimer > 0) {
+      this.goldBurstTimer = Math.max(0, this.goldBurstTimer - dt);
+      const burstLevel = Math.max(this.goldGlowTarget, Math.min(1.0, this.goldBurstTimer / 0.85));
+      this.goldGlow = burstLevel;
+    } else {
+      this.goldGlow += (this.goldGlowTarget - this.goldGlow) * Math.min(1, dt * 10.0);
+    }
+    this.siliconeMat.uniforms.uGoldGlow.value = this.goldGlow;
+
+    // Update 3D golden celebration sparkles
+    for (let i = this.goldParticles.length - 1; i >= 0; i--) {
+      const p = this.goldParticles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.scene.remove(p.mesh);
+        (p.mesh.material as THREE.Material).dispose();
+        this.goldParticles.splice(i, 1);
+        continue;
+      }
+      p.vel.y -= 2.8 * dt;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      p.mesh.rotation.x += p.rotVel.x * dt;
+      p.mesh.rotation.y += p.rotVel.y * dt;
+      p.mesh.rotation.z += p.rotVel.z * dt;
+      const frac = p.life / p.maxLife;
+      p.mesh.scale.setScalar(0.4 + 0.85 * Math.sin(frac * Math.PI));
+      (p.mesh.material as THREE.MeshBasicMaterial).opacity = Math.min(1, frac * 1.4);
+    }
+
+    // Subtle damped camera micro-parallax (phone sensor on mobile, pointer on desktop) + celebration punch
+    this.camPunch = Math.max(0, this.camPunch - dt * 2.6);
+    const punchEase = Math.sin(this.camPunch * Math.PI) * 0.42;
+    const useSensor = this.sensorParallax.isActive();
+    const sensorVec = useSensor ? this.sensorParallax.getParallax() : null;
+    const parallaxX = sensorVec ? sensorVec.x : this.isTouchDevice ? 0 : this.pointerParallaxX;
+    const parallaxY = sensorVec ? sensorVec.y : this.isTouchDevice ? 0 : this.pointerParallaxY;
+    const targetCamX = parallaxX * (useSensor ? 0.38 : 0.24);
+    const targetCamY = 5.15 + parallaxY * (useSensor ? 0.22 : 0.14) - punchEase * 0.25;
+    const targetCamZ = 8.15 - punchEase * 0.65;
     this.camera.position.x += (targetCamX - this.camera.position.x) * Math.min(1, dt * 5.0);
     this.camera.position.y += (targetCamY - this.camera.position.y) * Math.min(1, dt * 5.0);
+    this.camera.position.z += (targetCamZ - this.camera.position.z) * Math.min(1, dt * 7.0);
     this.camera.lookAt(0, 0.20, -0.05);
 
     this.renderer.render(this.scene, this.camera);
@@ -1365,6 +1494,8 @@ export class MillScene {
       return typeof pid === 'number' ? pid : null;
     };
 
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
     canvas.addEventListener('pointerdown', (e) => {
       if (this.barActive) {
         const frac = getBarHitFrac(e.clientX, e.clientY);
@@ -1418,9 +1549,11 @@ export class MillScene {
     });
 
     canvas.addEventListener('pointermove', (e) => {
-      const rect = this.canvasRect;
-      this.pointerParallaxX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      this.pointerParallaxY = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
+      if (e.pointerType === 'mouse' && !this.sensorParallax.isActive()) {
+        const rect = this.canvasRect;
+        this.pointerParallaxX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        this.pointerParallaxY = -(((e.clientY - rect.top) / rect.height) * 2 - 1);
+      }
 
       if (this.isDraggingBarSlice && this.barActive) {
         const frac = getBarHitFrac(e.clientX, e.clientY);
@@ -1447,8 +1580,8 @@ export class MillScene {
         this.onSlicePreview?.(null);
       }
 
-      // Hovering over another board smoothly slides it out
-      if (!this.isDraggingCut && !this.rollAnim) {
+      // Hovering over another board smoothly slides it out (mouse only; touch uses tap)
+      if (e.pointerType === 'mouse' && !this.isDraggingCut && !this.rollAnim) {
         const rackPid = getRackHitPid(e.clientX, e.clientY);
         if (rackPid !== null) {
           if (!this.barActive || this.barPigmentId !== rackPid) {
@@ -1524,8 +1657,8 @@ export class MillScene {
   private handleResize = (): void => {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const aspect = w / h;
-    this.camera.fov = aspect < 0.85 ? 46 : 36;
+    const aspect = w / Math.max(1, h);
+    this.camera.fov = this.computeResponsiveFov(w, h);
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);

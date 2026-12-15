@@ -14,6 +14,7 @@ export function createSiliconeMaterial(
       uGridSize: { value: new THREE.Vector2(gridW, gridH) },
       uLightDir: { value: new THREE.Vector3(0.55, 0.85, 0.45).normalize() },
       uTime: { value: 0.0 },
+      uGoldGlow: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       uniform sampler2D uHeightTex;
@@ -46,6 +47,8 @@ export function createSiliconeMaterial(
       uniform sampler2D uHeightTex;
       uniform vec2 uGridSize;
       uniform vec3 uLightDir;
+      uniform float uTime;
+      uniform float uGoldGlow;
 
       varying vec2 vUv;
       varying vec3 vNormalW;
@@ -112,6 +115,17 @@ export function createSiliconeMaterial(
         // accumColor is already pre-multiplied by (1 - transmittance), so add steel * transmittance directly
         vec3 finalLinear = siliconeLit + steelColor * clamp(transmittance, 0.0, 1.0);
         finalLinear += vec3(spec) + vec3(fresnel * 0.08);
+
+        if (uGoldGlow > 0.001) {
+          float siliconeMask = clamp(1.0 - transmittance * 0.75, 0.0, 1.0);
+          float shimmer = 0.5 + 0.5 * sin(vUv.x * 12.0 - uTime * 8.0 + vUv.y * 4.5);
+          float rim = pow(1.0 - max(dot(N, V), 0.0), 2.2);
+          vec3 goldColor = vec3(1.0, 0.78, 0.18);
+          vec3 goldCore = vec3(1.0, 0.92, 0.55);
+          float pulse = 0.85 + 0.15 * sin(uTime * 14.0);
+          vec3 glowAdd = (goldColor * (0.28 + 0.42 * shimmer) + goldCore * (0.55 * rim)) * uGoldGlow * pulse * siliconeMask;
+          finalLinear = mix(finalLinear, finalLinear * vec3(1.12, 1.04, 0.85), uGoldGlow * 0.35 * siliconeMask) + glowAdd;
+        }
 
         fragColor = vec4(linearToSrgb(finalLinear), 1.0);
       }
