@@ -151,6 +151,7 @@ pub fn mix_concentrations_to_rgba_u8(conc: &[f32; PIGMENT_COUNT], base_weight: f
 use std::sync::OnceLock;
 
 struct KmLuts {
+    #[allow(dead_code)]
     srgb_to_ks: [f32; 256],
     linear_to_srgb_u8: [u8; 1025],
 }
@@ -178,6 +179,7 @@ fn km_luts() -> &'static KmLuts {
 /// Approximate perceptual mixing of two sRGB colors using Kubelka-Munk K/S space.
 /// Uses L1-cached LUTs to avoid ~900k powf() calls/frame on mobile Wasm.
 #[inline]
+#[allow(dead_code)]
 pub fn mix_srgb_u8_km(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
     let t = t.clamp(0.0, 1.0);
     if t <= 0.001 {
@@ -332,6 +334,7 @@ pub fn random_solvable_target_with_recipe(seed: u32) -> ([u8; 3], [f32; PIGMENT_
     (mix_concentrations_to_srgb_u8(&conc, 1.0), grams)
 }
 
+#[cfg(test)]
 pub fn random_solvable_target_srgb(seed: u32) -> [u8; 3] {
     random_solvable_target_with_recipe(seed).0
 }
