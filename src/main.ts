@@ -763,13 +763,20 @@ async function bootstrap() {
             audio.playTargetLockTick();
           }
           wasLockingTarget = true;
-          autoFinishHold += 0.125;
-          millScene.setLockGlow(Math.min(0.5, (autoFinishHold / 0.85) * 0.5));
-          const lockPct = Math.min(100, Math.round((autoFinishHold / 0.85) * 100));
-          statusToastEl.textContent = `TARGET MATCHED! LOCKING ${lockPct}%`;
-          statusToastEl.classList.remove('hidden');
-          if (autoFinishHold >= 0.85) {
-            finishAndEvaluate();
+          if (gameMode === 'arcade') {
+            autoFinishHold += 0.125;
+            millScene.setLockGlow(Math.min(0.5, (autoFinishHold / 0.85) * 0.5));
+            const lockPct = Math.min(100, Math.round((autoFinishHold / 0.85) * 100));
+            statusToastEl.textContent = `TARGET MATCHED! LOCKING ${lockPct}%`;
+            statusToastEl.classList.remove('hidden');
+            if (autoFinishHold >= 0.85) {
+              finishAndEvaluate();
+            }
+          } else {
+            autoFinishHold = 0;
+            millScene.setLockGlow(0.35);
+            statusToastEl.textContent = 'TARGET MATCHED! PRESS FINISH WHEN READY';
+            statusToastEl.classList.remove('hidden');
           }
         } else {
           wasLockingTarget = false;
