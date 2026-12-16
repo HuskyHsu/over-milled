@@ -763,6 +763,103 @@ body,
   text-shadow: 0 2px 12px rgba(250, 204, 21, 0.45);
 }
 
+.clear-compare {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+
+.clear-swatches {
+  display: flex;
+  gap: 8px;
+}
+
+.clear-swatch-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  background: #ffffff;
+  color: #18181b;
+  padding: 4px 4px 5px;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+.clear-swatch {
+  width: 56px;
+  height: 44px;
+  border-radius: 5px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.clear-swatch-label {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #52525b;
+}
+
+.clear-swatch-hex {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  color: #18181b;
+}
+
+.clear-score-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  flex: 1;
+}
+
+.clear-score-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #94a3b8;
+}
+
+.clear-score-value {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  line-height: 1;
+}
+
+.clear-score-value strong {
+  font-family: var(--font-display);
+  font-size: 36px;
+  font-weight: 800;
+  color: #fde047;
+  text-shadow: 0 2px 10px rgba(250, 204, 21, 0.35);
+}
+
+.clear-score-value span {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.clear-score-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
 .clear-stats {
   display: flex;
   flex-wrap: wrap;
@@ -1340,8 +1437,17 @@ body,
   }
 
   .clear-banner {
-    padding: 14px 20px;
+    padding: 14px 16px;
     gap: 8px;
+  }
+
+  .clear-swatch {
+    width: 46px;
+    height: 36px;
+  }
+
+  .clear-score-value strong {
+    font-size: 30px;
   }
 
   .modal-card {

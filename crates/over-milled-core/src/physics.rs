@@ -2,8 +2,8 @@
 
 use crate::color_metrics::{delta_e_2000, srgb_u8_to_lab, Lab};
 use crate::km::{
-    mix_concentrations_to_rgba_u8, random_solvable_target_with_recipe, target_srgb_for_preset,
-    PIGMENT_COUNT, TARGET_PRESETS,
+    mix_concentrations_to_rgba_u8, random_solvable_target_with_recipe_for_tier,
+    target_srgb_for_preset, PIGMENT_COUNT, TARGET_PRESETS,
 };
 
 pub const GRID_W: usize = 128; // Axial width u (bounded by roller cheeks)
@@ -170,7 +170,12 @@ impl MillCore {
     }
 
     pub fn randomize_target(&mut self, seed: u32) {
-        let (rgb, grams) = random_solvable_target_with_recipe(seed ^ self.rng_state);
+        self.randomize_target_with_kw(seed, true);
+    }
+
+    pub fn randomize_target_with_kw(&mut self, seed: u32, allow_kw: bool) {
+        let (rgb, grams) =
+            random_solvable_target_with_recipe_for_tier(seed ^ self.rng_state, allow_kw);
         self.target_rgb = rgb;
         self.target_lab = srgb_u8_to_lab(self.target_rgb);
         self.target_recipe_grams = grams;
@@ -823,7 +828,7 @@ impl MillCore {
                 let frac = t * t * (3.0 - 2.0 * t);
                 if frac > 0.01 {
                     let ci = idx_cell(u, v);
-                    self.heightfield[ci] = self.heightfield[ci] * (1.0 - frac) + 0.04 * frac;
+                    self.heightfield[ci] = self.heightfield[ci] * (1.0 - frac) + 0.02 * frac;
                 }
             }
         }
@@ -924,7 +929,7 @@ impl MillCore {
                     continue;
                 }
 
-                let peeled_h = (flap_h * 0.18).min(0.20);
+                let peeled_h = flap_h.min(0.02);
                 let moved_h = (flap_h - peeled_h) * flap_frac;
                 self.heightfield[src_ci] = flap_h - moved_h;
                 peeled_sum += moved_h as f64;

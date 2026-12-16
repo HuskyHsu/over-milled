@@ -43,6 +43,12 @@ async function bootstrap() {
   const clearBannerEl = document.getElementById('clear-banner')!;
   const clearKickerEl = document.getElementById('clear-kicker')!;
   const clearTitleEl = document.getElementById('clear-title')!;
+  const clearTargetSwatchEl = document.getElementById('clear-target-swatch')!;
+  const clearMixedSwatchEl = document.getElementById('clear-mixed-swatch')!;
+  const clearTargetHexEl = document.getElementById('clear-target-hex')!;
+  const clearMixedHexEl = document.getElementById('clear-mixed-hex')!;
+  const clearScoreNumEl = document.getElementById('clear-score-num')!;
+  const clearScoreMetaEl = document.getElementById('clear-score-meta')!;
   const clearStatsEl = document.getElementById('clear-stats')!;
   const btnNextStage = document.getElementById('btn-next-stage')!;
 
@@ -159,14 +165,32 @@ async function bootstrap() {
     stageIntroBannerEl.style.animation = '';
   };
 
+  const rgbToHex = (rgb: [number, number, number]) =>
+    '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+
   const showClearBanner = (
     kicker: string,
     title: string,
+    compare: {
+      targetRgb: [number, number, number];
+      mixedRgb: [number, number, number];
+      score: number;
+      deltaE: number;
+      homog: number;
+    },
     chips: { text: string; tone?: 'gold' | 'green' }[],
     showNextBtn = true
   ) => {
+    const targetHex = rgbToHex(compare.targetRgb);
+    const mixedHex = rgbToHex(compare.mixedRgb);
     clearKickerEl.textContent = kicker;
     clearTitleEl.textContent = title;
+    clearTargetSwatchEl.style.backgroundColor = targetHex;
+    clearMixedSwatchEl.style.backgroundColor = mixedHex;
+    clearTargetHexEl.textContent = targetHex;
+    clearMixedHexEl.textContent = mixedHex;
+    clearScoreNumEl.textContent = String(compare.score);
+    clearScoreMetaEl.textContent = `ΔE ${compare.deltaE.toFixed(1)} · MIX ${Math.round(compare.homog)}%`;
     clearStatsEl.innerHTML = chips
       .map((c) => `<span class="clear-chip${c.tone ? ` ${c.tone}` : ''}">${c.text}</span>`)
       .join('');
@@ -303,7 +327,11 @@ async function bootstrap() {
     bridge.engine.reset(currentPreset);
     if (randomize) {
       const seed = (Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
-      bridge.engine.randomize_target(seed);
+      if (gameMode === 'arcade') {
+        bridge.engine.randomize_target_for_stage(seed, arcadeState.stage);
+      } else {
+        bridge.engine.randomize_target(seed);
+      }
       const e = bridge.engine;
       const hex =
         '#' +
@@ -346,7 +374,7 @@ async function bootstrap() {
 
   const startNewArcadeRun = () => {
     arcadeState = createInitialArcadeRun();
-    resetBatch(0, false);
+    resetBatch(0, true);
   };
 
   const resolveArcadeStage = (isTimeout: boolean) => {
@@ -392,8 +420,15 @@ async function bootstrap() {
       }
 
       showClearBanner(
-        outcome.earlyClear ? 'EARLY CLEAR!' : `PASSED (${evalRes.totalScore}/${outcome.config.minPassScore})`,
+        outcome.earlyClear ? 'EARLY CLEAR!' : `PASSED (MIN ${outcome.config.minPassScore})`,
         `STAGE ${arcadeState.stage} CLEAR`,
+        {
+          targetRgb: [e.target_r(), e.target_g(), e.target_b()],
+          mixedRgb: [e.avg_r(), e.avg_g(), e.avg_b()],
+          score: evalRes.totalScore,
+          deltaE,
+          homog,
+        },
         chips,
         true
       );
@@ -441,8 +476,15 @@ async function bootstrap() {
     showClearBanner(
       'ZEN BATCH',
       titleText,
+      {
+        targetRgb: [e.target_r(), e.target_g(), e.target_b()],
+        mixedRgb: [e.avg_r(), e.avg_g(), e.avg_b()],
+        score: evalRes.totalScore,
+        deltaE,
+        homog,
+      },
       [
-        { text: `SCORE ${evalRes.totalScore}`, tone: 'gold' },
+        { text: `GRADE ${evalRes.grade}`, tone: 'gold' },
         { text: `ΔE ${deltaE.toFixed(2)}`, tone: 'green' },
       ],
       false
@@ -591,7 +633,7 @@ async function bootstrap() {
   btnNextStage.addEventListener('click', () => {
     if (gameMode !== 'arcade' || !stageTransitioning) return;
     arcadeState.stage += 1;
-    resetBatch(arcadeState.stage - 1, arcadeState.stage > 2);
+    resetBatch(arcadeState.stage - 1, true);
   });
   btnFinish.addEventListener('click', finishAndEvaluate);
   btnPlayAgain.addEventListener('click', () => {

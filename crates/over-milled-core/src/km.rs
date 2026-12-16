@@ -291,9 +291,13 @@ pub fn target_srgb_for_preset(preset_idx: usize) -> [u8; 3] {
 /// Generate a fresh random solvable target color inside the CMYKW gamut using a
 /// two-tier weighted lottery:
 /// - Tier 1 (CMY chromatic pigments, high weight): 1-2 primaries ONLY (never 3, avoiding Morandi grey).
-/// - Tier 2 (KW black/white modifiers, low weight): sparse doses for occasional tints/shades.
+/// - Tier 2 (KW black/white modifiers, low weight): sparse doses for occasional tints/shades
+///   when `allow_kw` is true.
 /// Forward-simulated through the exact same 6-band Kubelka-Munk solver.
-pub fn random_solvable_target_with_recipe(seed: u32) -> ([u8; 3], [f32; PIGMENT_COUNT]) {
+pub fn random_solvable_target_with_recipe_for_tier(
+    seed: u32,
+    allow_kw: bool,
+) -> ([u8; 3], [f32; PIGMENT_COUNT]) {
     let mut s = seed ^ 0x9E37_79B9;
     if s == 0 {
         s = 0x1234_5678;
@@ -317,13 +321,15 @@ pub fn random_solvable_target_with_recipe(seed: u32) -> ([u8; 3], [f32; PIGMENT_
     }
 
     // Tier 2: Achromatic KW modifier lottery (low weight so vivid colors dominate)
-    let kw_roll = next_f();
-    if kw_roll < 0.20 {
-        // Light White tint (20% chance)
-        grams[4] = (3.0 + next_f() * 10.0).round();
-    } else if kw_roll < 0.28 {
-        // Subtle Black shade (8% chance)
-        grams[3] = (1.5 + next_f() * 3.5).round();
+    if allow_kw {
+        let kw_roll = next_f();
+        if kw_roll < 0.20 {
+            // Light White tint (20% chance)
+            grams[4] = (3.0 + next_f() * 10.0).round();
+        } else if kw_roll < 0.28 {
+            // Subtle Black shade (8% chance)
+            grams[3] = (1.5 + next_f() * 3.5).round();
+        }
     }
 
     let mut conc = [0.0f32; PIGMENT_COUNT];
@@ -332,6 +338,11 @@ pub fn random_solvable_target_with_recipe(seed: u32) -> ([u8; 3], [f32; PIGMENT_
     }
 
     (mix_concentrations_to_srgb_u8(&conc, 1.0), grams)
+}
+
+#[allow(dead_code)]
+pub fn random_solvable_target_with_recipe(seed: u32) -> ([u8; 3], [f32; PIGMENT_COUNT]) {
+    random_solvable_target_with_recipe_for_tier(seed, true)
 }
 
 #[cfg(test)]
@@ -366,5 +377,15 @@ mod tests {
         let c2 = random_solvable_target_srgb(202);
         let c3 = random_solvable_target_srgb(303);
         assert!(c1 != c2 || c2 != c3);
+    }
+
+    #[test]
+    fn warmup_tier_excludes_kw_modifiers() {
+        for seed in 1..100 {
+            let (_, grams) = random_solvable_target_with_recipe_for_tier(seed, false);
+            assert_eq!(grams[3], 0.0, "Warmup tier should not include Black");
+            assert_eq!(grams[4], 0.0, "Warmup tier should not include White");
+            assert!(grams[0] > 0.0 || grams[1] > 0.0 || grams[2] > 0.0);
+        }
     }
 }

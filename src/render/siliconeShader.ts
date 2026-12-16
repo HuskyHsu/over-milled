@@ -87,6 +87,7 @@ export function createSiliconeMaterial(
         vec3 accumColor = vec3(0.0);
         float transmittance = 1.0;
         float layerThickness = max(vThickness, 0.0) / 8.0;
+        float siliconePresence = smoothstep(0.025, 0.09, vThickness);
 
         for (int z = 7; z >= 0; z--) {
           vec4 samplePx = texture(uColorLayers, vec3(vUv, float(z)));
@@ -96,7 +97,7 @@ export function createSiliconeMaterial(
 
           // Extinction coefficient sigma_t scales with pigment density (creamy silicone, bare steel only when peeled thin)
           float sigma = mix(1.15, 4.20, pigmentDensity);
-          float stepAlpha = 1.0 - exp(-sigma * layerThickness * 1.65);
+          float stepAlpha = (1.0 - exp(-sigma * layerThickness * 1.65)) * siliconePresence;
 
           accumColor += transmittance * albedo * stepAlpha;
           transmittance *= (1.0 - stepAlpha);

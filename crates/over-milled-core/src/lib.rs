@@ -60,6 +60,11 @@ impl MillEngine {
         self.refresh_metrics();
     }
 
+    pub fn randomize_target_for_stage(&mut self, seed: u32, stage: u32) {
+        self.core.randomize_target_with_kw(seed, stage > 2);
+        self.refresh_metrics();
+    }
+
     /// Pointer to RGBA8 3D voxel buffer (GRID_W * GRID_H * LAYERS * 4 bytes).
     pub fn color_ptr(&self) -> *const u8 {
         self.core.color_grid.as_ptr()
