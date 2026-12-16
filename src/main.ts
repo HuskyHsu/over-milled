@@ -24,6 +24,7 @@ async function bootstrap() {
   const metricDeEl = document.getElementById('metric-de')!;
   const metricHomogEl = document.getElementById('metric-homog')!;
   const mixProgressFillEl = document.getElementById('mix-progress-fill') as HTMLElement | null;
+  const timePillEl = document.getElementById('time-pill')!;
   const metricTimeLabelEl = document.getElementById('metric-time-label')!;
   const metricTimeEl = document.getElementById('metric-time')!;
   const metricHintEl = document.getElementById('metric-hint')!;
@@ -38,7 +39,7 @@ async function bootstrap() {
   const introSwatchEl = document.getElementById('intro-swatch')!;
   const introTitleEl = document.getElementById('intro-title')!;
   const introGoalEl = document.getElementById('intro-goal')!;
-  const introCtaEl = document.getElementById('intro-cta')!;
+  const btnDismissIntro = document.getElementById('btn-dismiss-intro')!;
 
   const clearBannerEl = document.getElementById('clear-banner')!;
   const clearKickerEl = document.getElementById('clear-kicker')!;
@@ -151,12 +152,12 @@ async function bootstrap() {
       introKickerEl.textContent = `STAGE ${arcadeState.stage} · ${cfg.label}`;
       introTitleEl.textContent = `TARGET ${hex}`;
       introGoalEl.textContent = `ΔE ≤ ${cfg.maxDeltaE} · MIX ≥ ${cfg.minHomog}% · ${stageTimeLimit}s${bankNote}`;
-      introCtaEl.textContent = 'SLICE & DROP PIGMENT TO START TIMER';
+      btnDismissIntro.textContent = 'GOT IT · DROP PIGMENT TO START TIMER';
     } else {
       introKickerEl.textContent = 'ZEN BATCH';
       introTitleEl.textContent = label;
-      introGoalEl.textContent = 'TARGET ΔE ≤ 3.5 · MIX ≥ 90%';
-      introCtaEl.textContent = 'SLICE & DROP PIGMENT TO BEGIN';
+      introGoalEl.textContent = 'TARGET ΔE ≤ 3.5 · MIX ≥ 90% · NO TIMER';
+      btnDismissIntro.textContent = 'GOT IT · START MIXING →';
     }
 
     stageIntroBannerEl.classList.remove('hidden', 'is-fading');
@@ -277,9 +278,10 @@ async function bootstrap() {
     const isArcade = gameMode === 'arcade';
     arcadeBarEl.classList.toggle('hidden', !isArcade);
     btnNextTarget.classList.toggle('hidden', isArcade);
+    timePillEl.classList.toggle('hidden', !isArcade);
     btnModeToggle.textContent = isArcade ? 'ARCADE' : 'ZEN';
     btnModeToggle.classList.toggle('active', isArcade);
-    metricTimeLabelEl.textContent = isArcade ? 'LEFT' : 'TIME';
+    metricTimeLabelEl.textContent = 'LEFT';
 
     if (isArcade) {
       const cfg = getStageConfig(arcadeState.stage);
@@ -562,7 +564,6 @@ async function bootstrap() {
   millScene.onSelectPigment = () => {
     if (isFinished) return;
     audio.unlock();
-    dismissIntroBanner();
     scraperEnabled = false;
     btnScraper.setAttribute('aria-pressed', 'false');
   };
@@ -571,7 +572,6 @@ async function bootstrap() {
   millScene.onChopPigment = (pid, grams) => {
     if (isFinished) return;
     audio.unlock();
-    dismissIntroBanner();
     const uNorm = bridge.engine.cut_and_drop_pigment(pid, grams);
     millScene.spawnFallingBlock(pid, uNorm, grams);
     audio.playScraperSlice();
@@ -669,6 +669,11 @@ async function bootstrap() {
     link.click();
   });
 
+  btnDismissIntro.addEventListener('click', () => {
+    audio.unlock();
+    dismissIntroBanner();
+  });
+
   startNewArcadeRun();
 
   let lastTime = performance.now();
@@ -678,13 +683,11 @@ async function bootstrap() {
     lastTime = now;
 
     if (!isFinished && !stageTransitioning) {
-      if (hasAddedPigment) {
+      if (hasAddedPigment && gameMode === 'arcade') {
         elapsedSec += dt;
-        if (gameMode === 'arcade') {
-          stageRemainingSec = Math.max(0, stageRemainingSec - dt);
-          if (stageRemainingSec <= 0) {
-            resolveArcadeStage(true);
-          }
+        stageRemainingSec = Math.max(0, stageRemainingSec - dt);
+        if (stageRemainingSec <= 0) {
+          resolveArcadeStage(true);
         }
       }
 

@@ -612,6 +612,7 @@ body,
 }
 
 .intro-banner {
+  pointer-events: auto;
   background: rgba(255, 252, 246, 0.96);
   border: 3px solid var(--teal-dark);
   padding: 24px 30px;
@@ -693,9 +694,15 @@ body,
   background: linear-gradient(180deg, #f37435 0%, var(--orange) 100%);
   border: 2px solid var(--orange-dark);
   box-shadow: 0 2px 0 var(--orange-dark);
-  padding: 6px 16px;
+  padding: 8px 20px;
   border-radius: 999px;
+  cursor: pointer;
   animation: ctaPulse 1.5s ease-in-out infinite alternate;
+}
+
+.intro-cta:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 var(--orange-dark);
 }
 
 @keyframes ctaPulse {
